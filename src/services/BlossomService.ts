@@ -174,7 +174,6 @@ function transformBud01Url(
     registerProxiedSource(proxied, {
       sha256: hash,
       acceptedHashes: [...new Set([declared ?? parsed.hash, parsed.hash])],
-      pinned: !!pin,
       source: url,
       proxyBase,
       ext: parsed.ext,
@@ -227,7 +226,6 @@ function transformPlainUrl(
   registerProxiedSource(proxied, {
     sha256: hash,
     acceptedHashes: declared ? [declared] : [],
-    pinned: !!pin,
     source: url,
     proxyBase,
     ext,

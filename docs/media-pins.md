@@ -51,13 +51,23 @@ is over 64 MiB, the cache is asked to mirror it with BUD-04 `PUT /mirror`, and
 the hash is read from the returned blob descriptor. Flower Cache doesn't
 implement `/mirror` yet, so pins currently need hosts that allow CORS.
 
-## Verification badge
+## Status badge
 
-The badge on cached media is shown only after the media has loaded:
+The badge in the top-right corner of media shows its pin and verification
+status:
 
-- **Green check:** the bytes matched the hash the event or URL declared.
-- **Blue pin:** the bytes matched a hash trusted through a pin.
-- **No badge:** the media is loading, failed, or wasn't served by the cache.
+- **Spinner:** the media is being pinned, meaning it's queued or being
+  downloaded and hashed, or the user just trusted it.
+- **Green pin:** the media has loaded and its URL is pinned, so it's trusted
+  at the hash it had when it was pinned.
+- **Green check:** the media has loaded from the cache and matched the hash the
+  event or URL declared.
+- **No badge:** the media is loading, failed, or isn't verified or pinned
+  (e.g. media without a hash while pinning is off, or no Blossom proxy).
+
+The spinner starts as soon as pinning starts. For media whose bytes don't
+match their declared hash, that's only once the download finishes and the
+mismatch is known.
 
 ## URL hash
 

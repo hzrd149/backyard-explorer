@@ -23,8 +23,6 @@ interface ProxiedSource {
    * A pin for the source URL is accepted too. Empty for URLs without a hash.
    */
   acceptedHashes: string[];
-  /** True when the proxied URL comes from a pin rather than a declared hash */
-  pinned?: boolean;
   /** The URL the event actually referenced */
   source: string;
   /** Base URL of the Blossom cache the proxied URL points at */
@@ -38,6 +36,38 @@ const sources = new Map<string, ProxiedSource>();
 const recovered = new Map<string, Promise<string>>();
 /** Elements showing recovered bytes: the proxied src they replaced, and the URL now shown */
 const recoveredFrom = new WeakMap<Element, { from: string; to: string }>();
+
+/**
+ * Pin progress for a URL: `pinning` while it is downloaded and hashed
+ * (including while queued), `pinned` once it is trusted at a hash
+ */
+export type PinState = "none" | "pinning" | "pinned";
+/** Normalized URL → pin progress */
+const pinStates = new Map<string, Signal<PinState>>();
+
+function pinStateSignal(url: string): Signal<PinState> {
+  const key = normalizePinUrl(url) ?? url;
+  let signal = pinStates.get(key);
+  if (!signal) {
+    signal = createSignal<PinState>(getBlobPin(key) ? "pinned" : "none");
+    pinStates.set(key, signal);
+  }
+  return signal;
+}
+
+/** Whether a URL is unpinned, being pinned, or pinned, reactively */
+export function getPinState(url: string): PinState {
+  return pinStateSignal(url)[0]();
+}
+
+function setPinState(url: string, state: PinState): void {
+  pinStateSignal(url)[1](state);
+}
+
+/** Settle a URL's pin state after a pin attempt ended, however it ended */
+function settlePinState(url: string): void {
+  setPinState(url, getBlobPin(url) ? "pinned" : "none");
+}
 
 export type MediaStatus = "loading" | "loaded" | "failed";
 /** src (without fragment) → whether media at it last loaded or failed */
@@ -151,13 +181,6 @@ export function registerProxiedSource(
     sha256: source.sha256.toLowerCase(),
     acceptedHashes: source.acceptedHashes.map((h) => h.toLowerCase()),
   });
-}
-
-/** True when a src is served from the cache because its URL was pinned */
-export function isPinnedProxyUrl(src: string): boolean {
-  const entry = sources.get(stripFragment(src));
-  // Checked live, since the user may trust the file after the URL was rewritten
-  return !!entry && (entry.pinned === true || !!getBlobPin(entry.source));
 }
 
 async function sha256Hex(data: ArrayBuffer): Promise<string> {
@@ -532,6 +555,15 @@ async function mirrorWithoutHash(
  * when the browser still has them. Returns the URL to show them from.
  */
 export async function acceptPinOffer(offer: PinOffer): Promise<string> {
+  setPinState(offer.url, "pinning");
+  try {
+    return await pinOffer(offer);
+  } finally {
+    settlePinState(offer.url);
+  }
+}
+
+async function pinOffer(offer: PinOffer): Promise<string> {
   const kept = unverifiedBytes.get(offer.url);
   const fetched: FetchedBlob =
     kept && offer.actual
@@ -615,6 +647,8 @@ async function autoPin(url: string, proxyBase: string): Promise<void> {
     await saveBlobPin(url, fetched.sha256);
   } catch (error) {
     console.debug(`Could not pin ${url}`, error);
+  } finally {
+    settlePinState(url);
   }
 }
 
@@ -632,6 +666,7 @@ function onMediaLoaded(event: Event): void {
   const proxyBase = pinCandidates.get(key);
   if (!proxyBase || getBlobPin(key)) return;
   pinAttempted.add(key);
+  setPinState(key, "pinning");
   pinQueue.push(() => autoPin(key, proxyBase));
   runPinQueue();
 }
