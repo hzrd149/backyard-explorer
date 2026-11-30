@@ -5,6 +5,7 @@ import App from "./App.tsx";
 
 // Import ConfigService first - it will set window.nostrdbConfig in its module initialization
 import { detectLocalBlossomProxy } from "./services/ConfigService";
+import { installBlobRecovery } from "./services/BlobRecovery";
 
 const root = document.getElementById("root");
 
@@ -16,5 +17,8 @@ await Promise.all([
   import("window.nostrdb.js"),
   detectLocalBlossomProxy(),
 ]);
+
+// Fetch, verify and cache media the local Blossom proxy couldn't find
+installBlobRecovery();
 
 render(() => <App />, root!);

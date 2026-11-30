@@ -1,4 +1,5 @@
 import mime from "mime";
+import { registerProxiedSource } from "./BlobRecovery";
 import { getBlossomProxyUrl } from "./ConfigService";
 
 interface ParsedBud01Url {
@@ -129,16 +130,28 @@ export function constructBlossomProxyUrl(
 /**
  * Transform a BUD-01 URL to Blossom proxy format
  */
-function transformBud01Url(url: string, pubkey?: string): string | null {
+function transformBud01Url(
+  url: string,
+  pubkey?: string,
+  declaredSha256?: string,
+): string | null {
   const proxyBase = getBlossomProxyUrl();
   if (!proxyBase) return null;
 
   const parsed = parseBud01Url(url);
   if (!parsed) return null;
 
+  // NIP-96 servers (e.g. nostpic.com) name files by the hash of the original
+  // upload but serve transcoded bytes, so prefer the imeta / NIP-94 `x` hash
+  const declared =
+    declaredSha256 && /^[0-9a-f]{64}$/i.test(declaredSha256)
+      ? declaredSha256.toLowerCase()
+      : undefined;
+  const hash = declared ?? parsed.hash;
+
   try {
     const extension = parsed.ext ? `.${parsed.ext}` : "";
-    const proxyUrl = new URL(`/${parsed.hash}${extension}`, proxyBase);
+    const proxyUrl = new URL(`/${hash}${extension}`, proxyBase);
 
     parsed.urlObj.searchParams.forEach((value, key) => {
       proxyUrl.searchParams.append(key, value);
@@ -152,7 +165,17 @@ function transformBud01Url(url: string, pubkey?: string): string | null {
       proxyUrl.searchParams.append("as", pubkey);
     }
 
-    return proxyUrl.toString();
+    const proxied = proxyUrl.toString();
+    // Lets a failed load fall back to the original URL, e.g. hosts that serve
+    // the blob under a path Blossom servers don't use
+    registerProxiedSource(proxied, {
+      sha256: hash,
+      acceptedHashes: [hash, parsed.hash],
+      source: url,
+      proxyBase,
+      ext: parsed.ext,
+    });
+    return proxied;
   } catch {
     return null;
   }
@@ -242,7 +265,7 @@ export function transformBlossomUrl(
 
   // Check if it's a BUD-01 URL
   if (isBud01Url(url)) {
-    return transformBud01Url(url, metadata?.pubkey);
+    return transformBud01Url(url, metadata?.pubkey, metadata?.sha256);
   }
 
   // Not a Blossom URL, return original
