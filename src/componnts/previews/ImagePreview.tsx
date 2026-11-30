@@ -25,11 +25,6 @@ export default function ImagePreview(props: ImagePreviewProps) {
           alt={props.alt || "Image preview"}
           class="rounded-lg max-h-[80vh]"
           placeholderClass="w-[36rem] max-w-full"
-          onError={(e) => {
-            e.currentTarget
-              .closest(".relative")!
-              .setAttribute("style", "display:none");
-          }}
         />
       </a>
       <Show when={props.proxied}>

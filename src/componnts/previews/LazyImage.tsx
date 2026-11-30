@@ -1,4 +1,5 @@
-import { createEffect, createSignal, on } from "solid-js";
+import { createEffect, createSignal, on, Show } from "solid-js";
+import MediaError, { createMediaFailure } from "./MediaError";
 
 interface LazyImageProps {
   src?: string;
@@ -15,6 +16,7 @@ interface LazyImageProps {
 /**
  * Lazy loaded image that shows a 16:9 skeleton while it loads from the Blossom
  * cache or a remote server, then falls back to the image's natural layout.
+ * If it fails, a placeholder of the same size explains why.
  */
 export default function LazyImage(props: LazyImageProps) {
   const [state, setState] = createSignal<"loading" | "loaded" | "error">(
@@ -22,6 +24,7 @@ export default function LazyImage(props: LazyImageProps) {
   );
 
   const [useFallback, setUseFallback] = createSignal(false);
+  const { failure, fail, reset } = createMediaFailure();
   const src = () =>
     useFallback() && props.fallbackSrc ? props.fallbackSrc : props.src;
 
@@ -31,6 +34,7 @@ export default function LazyImage(props: LazyImageProps) {
       () => {
         setUseFallback(false);
         setState("loading");
+        reset();
       },
       { defer: true },
     ),
@@ -42,7 +46,7 @@ export default function LazyImage(props: LazyImageProps) {
         // Let the image lay out as if it were a direct child of the parent
         return "contents";
       case "error":
-        return "hidden";
+        return `relative block aspect-video ${props.placeholderClass ?? "w-full"}`;
       default:
         return `skeleton relative block overflow-hidden rounded-lg aspect-video ${
           props.placeholderClass ?? "w-full"
@@ -66,7 +70,9 @@ export default function LazyImage(props: LazyImageProps) {
         class={
           state() === "loaded"
             ? props.class
-            : "absolute inset-0 h-full w-full object-cover opacity-0"
+            : state() === "error"
+              ? "hidden"
+              : "absolute inset-0 h-full w-full object-cover opacity-0"
         }
         onLoad={() => setState("loaded")}
         onError={(e) => {
@@ -79,9 +85,13 @@ export default function LazyImage(props: LazyImageProps) {
             return;
           }
           setState("error");
+          fail(e.currentTarget);
           props.onError?.(e);
         }}
       />
+      <Show when={state() === "error" && failure()}>
+        {(f) => <MediaError failure={f()} class="absolute inset-0" />}
+      </Show>
     </span>
   );
 }

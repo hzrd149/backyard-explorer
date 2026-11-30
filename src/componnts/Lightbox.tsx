@@ -1,6 +1,7 @@
 import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { Portal } from "solid-js/web";
 import type { MediaItem } from "../services/MediaService";
+import MediaError, { createMediaFailure } from "./previews/MediaError";
 
 interface LightboxState {
   items: MediaItem[];
@@ -59,7 +60,13 @@ export default function Lightbox() {
   const count = () => lightbox()?.items.length ?? 0;
 
   const [loaded, setLoaded] = createSignal(false);
-  createEffect(on(current, () => setLoaded(false)));
+  const { failure, fail, reset } = createMediaFailure();
+  createEffect(
+    on(current, () => {
+      setLoaded(false);
+      reset();
+    }),
+  );
 
   // Keyboard navigation + scroll lock while open
   createEffect(() => {
@@ -179,49 +186,62 @@ export default function Lightbox() {
               }}
             >
               <Show
-                when={item().kind === "video"}
+                when={!failure()}
                 fallback={
-                  <>
-                    {/* Show the imeta thumbnail while the full image loads */}
-                    <Show when={!loaded()}>
-                      <Show
-                        when={item().thumbnail}
-                        fallback={
-                          <span class="loading loading-spinner loading-lg text-white" />
-                        }
-                      >
-                        <img
-                          src={item().thumbnail}
-                          alt=""
-                          class="absolute max-h-full max-w-full object-contain blur-sm"
-                        />
-                      </Show>
-                    </Show>
-                    <img
-                      src={item().url}
-                      alt={item().alt ?? ""}
-                      class="max-h-full max-w-full object-contain transition-opacity"
-                      classList={{ "opacity-0 absolute": !loaded() }}
-                      ref={(el) =>
-                        queueMicrotask(() => {
-                          if (el.complete && el.naturalWidth > 0)
-                            setLoaded(true);
-                        })
-                      }
-                      onLoad={() => setLoaded(true)}
-                    />
-                  </>
+                  <MediaError
+                    failure={failure()!}
+                    kind={item().kind}
+                    class="aspect-video w-[36rem] max-w-full"
+                  />
                 }
               >
-                {/* Sized to fit inside the viewer at any aspect ratio, so the controls stay visible */}
-                <video
-                  src={item().url}
-                  poster={item().thumbnail}
-                  controls
-                  autoplay
-                  playsinline
-                  class="h-auto max-h-full w-auto max-w-full rounded bg-black object-contain shadow-2xl"
-                />
+                <Show
+                  when={item().kind === "video"}
+                  fallback={
+                    <>
+                      {/* Show the imeta thumbnail while the full image loads */}
+                      <Show when={!loaded() && !failure()}>
+                        <Show
+                          when={item().thumbnail}
+                          fallback={
+                            <span class="loading loading-spinner loading-lg text-white" />
+                          }
+                        >
+                          <img
+                            src={item().thumbnail}
+                            alt=""
+                            class="absolute max-h-full max-w-full object-contain blur-sm"
+                          />
+                        </Show>
+                      </Show>
+                      <img
+                        src={item().url}
+                        alt={item().alt ?? ""}
+                        class="max-h-full max-w-full object-contain transition-opacity"
+                        classList={{ "opacity-0 absolute": !loaded() }}
+                        ref={(el) =>
+                          queueMicrotask(() => {
+                            if (el.complete && el.naturalWidth > 0)
+                              setLoaded(true);
+                          })
+                        }
+                        onLoad={() => setLoaded(true)}
+                        onError={(e) => fail(e.currentTarget)}
+                      />
+                    </>
+                  }
+                >
+                  {/* Sized to fit inside the viewer at any aspect ratio, so the controls stay visible */}
+                  <video
+                    src={item().url}
+                    poster={item().thumbnail}
+                    controls
+                    autoplay
+                    playsinline
+                    class="h-auto max-h-full w-auto max-w-full rounded bg-black object-contain shadow-2xl"
+                    onError={(e) => fail(e.currentTarget)}
+                  />
+                </Show>
               </Show>
 
               <Show when={count() > 1}>

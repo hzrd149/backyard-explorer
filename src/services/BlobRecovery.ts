@@ -30,6 +30,8 @@ const sources = new Map<string, ProxiedSource>();
 const recovered = new Map<string, Promise<string>>();
 /** Elements whose current failure we already handled and let through */
 const givenUp = new WeakMap<Element, string>();
+/** Why recovery failed for an element's src, for the error placeholder */
+const failureReasons = new WeakMap<Element, { src: string; reason: string }>();
 
 function stripFragment(url: string): string {
   const hash = url.indexOf("#");
@@ -94,6 +96,7 @@ async function uploadToCache(
  * mirror it instead; the cache verifies the hash itself.
  */
 async function recover(entry: ProxiedSource): Promise<string> {
+  const host = hostOf(entry.source);
   let res: Response;
   try {
     res = await fetch(entry.source, { credentials: "omit" });
@@ -101,14 +104,17 @@ async function recover(entry: ProxiedSource): Promise<string> {
     return mirrorThroughCache(entry);
   }
   if (!res.ok) {
-    throw new Error(`${entry.source} returned ${res.status}`);
+    throw new Error(
+      `Not in the Blossom cache, and ${host} returned ${httpStatus(res)}`,
+    );
   }
 
   const data = await res.arrayBuffer();
   const actual = await sha256Hex(data);
   if (!entry.acceptedHashes.includes(actual)) {
     throw new Error(
-      `${entry.source} does not match its hash (expected ${entry.acceptedHashes.join(" or ")}, got ${actual})`,
+      `Not in the Blossom cache, and the file from ${host} doesn't match its hash ` +
+        `(expected ${entry.acceptedHashes.map(short).join(" or ")}, got ${short(actual)})`,
     );
   }
 
@@ -120,13 +126,23 @@ async function recover(entry: ProxiedSource): Promise<string> {
 }
 
 async function mirrorThroughCache(entry: ProxiedSource): Promise<string> {
-  const res = await fetch(
-    cacheUrl(entry, entry.sha256, new URLSearchParams({ url: entry.source })),
-    { method: "PUT", credentials: "omit" },
-  );
-  if (!res.ok) {
+  const host = hostOf(entry.source);
+  let res: Response;
+  try {
+    res = await fetch(
+      cacheUrl(entry, entry.sha256, new URLSearchParams({ url: entry.source })),
+      { method: "PUT", credentials: "omit" },
+    );
+  } catch {
     throw new Error(
-      `Blossom cache could not mirror ${entry.source}: ${res.status}`,
+      `Not in the Blossom cache, ${host} couldn't be reached (network or CORS), and the cache couldn't be asked to mirror it`,
+    );
+  }
+  if (!res.ok) {
+    const detail = await res.text().catch(() => "");
+    throw new Error(
+      `Not in the Blossom cache, ${host} blocked the browser (network or CORS), ` +
+        `and the cache couldn't mirror it: ${httpStatus(res)}${detail ? ` (${detail.trim().slice(0, 200)})` : ""}`,
     );
   }
   // A fresh URL, so the browser doesn't reuse the failed response
@@ -174,10 +190,89 @@ function onMediaError(event: Event): void {
     (error) => {
       console.warn(`Could not recover ${entry.source}`, error);
       if (el.getAttribute("src") !== src) return;
+      failureReasons.set(el, {
+        src,
+        reason: error instanceof Error ? error.message : String(error),
+      });
       givenUp.set(el, src);
       el.dispatchEvent(new Event("error"));
     },
   );
+}
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
+
+function short(hash: string): string {
+  return `${hash.slice(0, 8)}…`;
+}
+
+function httpStatus(res: Response): string {
+  return `HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ""}`;
+}
+
+/** The URL the event referenced, for a src that may point at the Blossom cache */
+export function getOriginalUrl(src: string): string {
+  return sources.get(stripFragment(src))?.source ?? src;
+}
+
+const MEDIA_ERROR_CODES: Record<number, string> = {
+  1: "Loading was aborted",
+  2: "Network error while loading",
+  3: "The file could not be decoded",
+  4: "The file is missing or in an unsupported format",
+};
+
+const PROBE_TIMEOUT = 5_000;
+
+/** Ask the server why a URL failed, since <img> errors carry no detail */
+async function probe(src: string): Promise<string | undefined> {
+  if (!/^https?:/i.test(src)) return undefined;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), PROBE_TIMEOUT);
+  try {
+    const res = await fetch(src, {
+      method: "HEAD",
+      credentials: "omit",
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    if (!res.ok) return `${hostOf(src)} returned ${httpStatus(res)}`;
+    const type = res.headers.get("Content-Type");
+    return `${hostOf(src)} returned the file${type ? ` (${type})` : ""}, but the browser couldn't display it`;
+  } catch {
+    return controller.signal.aborted
+      ? `${hostOf(src)} didn't respond within ${PROBE_TIMEOUT / 1000}s`
+      : `${hostOf(src)} couldn't be reached (network error or blocked by CORS)`;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+/**
+ * The best explanation available for why an <img> or <video> failed: the
+ * recovery failure, the media element's error, or what the server says.
+ */
+export async function describeMediaError(
+  el: HTMLImageElement | HTMLMediaElement,
+): Promise<string> {
+  const src = el.getAttribute("src") ?? "";
+  const recovery = failureReasons.get(el);
+  if (recovery?.src === src) return recovery.reason;
+
+  const parts: string[] = [];
+  if (el instanceof HTMLMediaElement && el.error) {
+    const { code, message } = el.error;
+    parts.push(message || MEDIA_ERROR_CODES[code] || `Media error ${code}`);
+  }
+  const probed = await probe(stripFragment(src));
+  if (probed) parts.push(probed);
+  return parts.join(". ") || "The file could not be loaded";
 }
 
 let installed = false;

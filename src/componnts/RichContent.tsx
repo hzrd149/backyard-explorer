@@ -126,11 +126,6 @@ function renderNode(node: Content, props: RichContentProps) {
                     alt={item.alt}
                     class="h-48 w-auto min-w-48 rounded-lg object-cover"
                     placeholderClass="h-48"
-                    onError={(e) => {
-                      e.currentTarget
-                        .closest(".relative")!
-                        .setAttribute("style", "display:none");
-                    }}
                   />
                 </a>
                 <Show when={item.proxied}>

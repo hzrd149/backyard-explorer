@@ -1,5 +1,6 @@
 import { createSignal, Show } from "solid-js";
 import { createInViewport, pauseWhenOffscreen } from "./createInViewport";
+import MediaError, { createMediaFailure } from "./MediaError";
 
 interface VideoPreviewProps {
   url: string;
@@ -15,21 +16,34 @@ export default function VideoPreview(props: VideoPreviewProps) {
   const [ref, visible] = createInViewport();
   // Hold a 16:9 placeholder until the video's dimensions are known
   const [ready, setReady] = createSignal(false);
+  const { failure, fail } = createMediaFailure();
 
   return (
     <div class="relative" ref={ref}>
-      <video
-        ref={pauseWhenOffscreen}
-        src={visible() ? props.url : undefined}
-        controls
-        preload={visible() ? "metadata" : "none"}
-        class="w-full max-h-[80vh] object-contain bg-black rounded-lg"
-        classList={{ "aspect-video skeleton": !ready() }}
-        onLoadedMetadata={() => setReady(true)}
-        poster={visible() ? props.thumbnail || props.previewImage : undefined}
+      <Show
+        when={!failure()}
+        fallback={
+          <MediaError
+            failure={failure()!}
+            kind="video"
+            class="aspect-video w-full"
+          />
+        }
       >
-        Your browser does not support the video tag.
-      </video>
+        <video
+          ref={pauseWhenOffscreen}
+          src={visible() ? props.url : undefined}
+          controls
+          preload={visible() ? "metadata" : "none"}
+          class="w-full max-h-[80vh] object-contain bg-black rounded-lg"
+          classList={{ "aspect-video skeleton": !ready() }}
+          onLoadedMetadata={() => setReady(true)}
+          onError={(e) => fail(e.currentTarget)}
+          poster={visible() ? props.thumbnail || props.previewImage : undefined}
+        >
+          Your browser does not support the video tag.
+        </video>
+      </Show>
       <Show when={props.proxied}>
         <div
           class="absolute top-1.5 right-1.5 bg-success text-success-content rounded-full p-0.5 shadow"

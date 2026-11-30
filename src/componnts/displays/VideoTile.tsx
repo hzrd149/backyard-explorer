@@ -1,6 +1,7 @@
 import { createSignal, onCleanup, Show } from "solid-js";
 import type { MediaItem } from "../../services/MediaService";
 import { createInViewport } from "../previews/createInViewport";
+import MediaError, { createMediaFailure } from "../previews/MediaError";
 
 interface VideoTileProps {
   item: MediaItem;
@@ -16,6 +17,8 @@ export default function VideoTile(props: VideoTileProps) {
   const [thumbFailed, setThumbFailed] = createSignal(false);
   const [hovered, setHovered] = createSignal(false);
   const [previewing, setPreviewing] = createSignal(false);
+  // Only the poster frame counts: a failed hover preview leaves the poster up
+  const { failure, fail } = createMediaFailure();
 
   let hoverTimer: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(hoverTimer));
@@ -48,6 +51,7 @@ export default function VideoTile(props: VideoTileProps) {
               muted
               playsinline
               class="h-full w-full object-cover object-center"
+              onError={(e) => fail(e.currentTarget)}
             />
           }
         >
@@ -92,6 +96,16 @@ export default function VideoTile(props: VideoTileProps) {
           </svg>
         </span>
       </span>
+
+      <Show when={failure()}>
+        {(f) => (
+          <MediaError
+            failure={f()}
+            kind="video"
+            class="absolute inset-0 rounded-none border-none"
+          />
+        )}
+      </Show>
     </span>
   );
 }
