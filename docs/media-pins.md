@@ -6,6 +6,13 @@ first time such media is trusted, the sha256 of its bytes is pinned to its URL.
 From then on the URL is served from the cache by that hash, and bytes fetched
 from the URL must match the pin.
 
+A pin means one thing only: this URL was downloaded, hashed, and trusted at
+this hash. There's no trust level, timestamp or other state. A URL is trusted
+if and only if it has a pin, whether that pin lives in the database or in an
+exported CSV. Pins store the sha256 of the URL rather than the URL itself, so
+every record is the same size and a pin list doesn't reveal where media came
+from.
+
 Implementation: `src/services/BlobPins.ts` (store), `src/services/BlobRecovery.ts`
 (verification and pinning), `src/services/BlossomService.ts` (URL rewriting).
 
@@ -20,14 +27,13 @@ Pinning applies only when a Blossom proxy is configured or detected.
 
 A pin is created in one of these ways:
 
-1. **Media without a hash** is pinned (`auto`) the first time it loads: an image
+1. **Media without a hash** is pinned the first time it loads: an image
    on `load`, a video on `play`. Setting: _Pin media without hashes_, on by default.
 2. **Media that doesn't match its hash**, but whose server answered with a
-   non-4xx/5xx status, is pinned (`auto`) without asking, and the claimed hash
-   is recorded in `declared`. Setting: _Trust media that loads successfully_,
+   non-4xx/5xx status, is pinned without asking. Setting: _Trust media that loads successfully_,
    on by default.
 3. **With setting 2 off**, a mismatch shows the error placeholder with a
-   _Trust and pin this file_ button, which pins the file as `accepted`.
+   _Trust and pin this file_ button, which pins it.
 
 The following rules always apply, whatever the settings:
 
@@ -53,54 +59,64 @@ The badge on cached media is shown only after the media has loaded:
 - **Blue pin:** the bytes matched a hash trusted through a pin.
 - **No badge:** the media is loading, failed, or wasn't served by the cache.
 
+## URL hash
+
+A pin is keyed by the URL hash: the lowercase hex sha256 of the UTF-8 bytes of
+the normalized URL. To normalize, parse the URL and re-serialize it (WHATWG URL:
+lowercase scheme and host, default port dropped), remove the fragment, and keep
+the query. Only `http:` and `https:` URLs can be pinned. For example,
+`HTTPS://Example.com:443/cat.jpg#t=1` normalizes to
+`https://example.com/cat.jpg`, whose URL hash is `777460dbe029a0d171d01bdff9684f5c270ae311343cc87465e9de0dfdc900f8`.
+
+The hash hides the URL from anyone who doesn't already know it, but it doesn't
+hide it from someone who does: anyone holding a URL can hash it and check
+whether a pin list contains it.
+
 ## Storage
 
 Pins are stored in IndexedDB database `backyard-explorer`, object store
-`blob-pins`, with key path `url`, so a lookup is a single `get`. All pins are
-loaded into memory at startup so URL rewriting stays synchronous; writes go to
-memory first and IndexedDB second.
+`blob-pins`, with key path `urlHash`, so a lookup is a single `get`. Each
+record is `{ urlHash, sha256 }`, the same two fields as a CSV row. All pins
+are loaded into memory at startup so URL rewriting stays synchronous; writes go
+to memory first and IndexedDB second.
 
-URLs are normalized before use as keys: parsed and re-serialized (lowercase
-scheme and host, default port dropped), with the fragment removed and the query
-kept. Only `http:` and `https:` URLs can be pinned.
+Version 1 of the database stored `{ url, sha256, trust, created, … }` keyed by
+URL. Upgrading to version 2 re-keys each record by URL hash and drops the other
+fields.
 
 ## CSV format
 
 Status: export and import aren't implemented yet. This section defines the
-format they will use. Each pin record maps one-to-one onto a CSV row.
+format they will use. Each pin maps one-to-one onto a CSV row, so every row is
+exactly 129 characters: two 64-character hashes and a comma.
 
-- UTF-8, RFC 4180: comma separated, CRLF line endings, fields containing a comma,
-  quote or line break are wrapped in double quotes, and quotes are doubled.
-- The first row is this header, in this order (`BLOB_PIN_COLUMNS`):
+- UTF-8, RFC 4180, comma separated, CRLF line endings. No field ever needs
+  quoting.
+- The first row is this header (`BLOB_PIN_COLUMNS`):
 
 ```csv
-url,sha256,trust,declared,type,size,created,verified
+urlHash,sha256
 ```
 
-| Column     | Required | Value                                                                               |
-| ---------- | -------- | ----------------------------------------------------------------------------------- |
-| `url`      | yes      | Normalized `http(s)` URL, the unique key                                            |
-| `sha256`   | yes      | 64 lowercase hex characters: hash of the trusted bytes                              |
-| `trust`    | yes      | `auto` (pinned without asking) or `accepted` (trusted by the user)                  |
-| `declared` | no       | 64 lowercase hex: the hash the event or URL claimed, when the bytes didn't match it |
-| `type`     | no       | MIME type the server reported                                                       |
-| `size`     | no       | Size in bytes, a non-negative integer                                               |
-| `created`  | yes      | Unix seconds when the pin was created                                               |
-| `verified` | yes      | Unix seconds when the bytes were last seen matching the pin                         |
+| Column    | Value                                                       |
+| --------- | ----------------------------------------------------------- |
+| `urlHash` | 64 lowercase hex characters: the URL hash, the unique key   |
+| `sha256`  | 64 lowercase hex characters: the hash the URL is trusted at |
 
-An empty field means the value is absent. Example:
+Both columns are required. Example (the pins for
+`https://example.com/cat.jpg` and a nostpic.com URL):
 
 ```csv
-url,sha256,trust,declared,type,size,created,verified
-https://example.com/cat.jpg,57cda64cead0869cd5f90dfebb024f4bd9a922aaea91d513de6fa3e949d88921,auto,,image/jpeg,48213,1796074174,1796074174
-https://nostpic.com/media/x/abababababababababababababababababababababababababababababababab.webp,5c1940856c064a85f1f158cd8926524a4b4710f3afc189817da17a18fa084b25,accepted,abababababababababababababababababababababababababababababababab,image/webp,9120,1796074200,1796074200
+urlHash,sha256
+777460dbe029a0d171d01bdff9684f5c270ae311343cc87465e9de0dfdc900f8,57cda64cead0869cd5f90dfebb024f4bd9a922aaea91d513de6fa3e949d88921
+3e545cdb1c5a23596cd91c5349dbe9c336a1ee4d4531e0828cc30ed25138c8e7,5c1940856c064a85f1f158cd8926524a4b4710f3afc189817da17a18fa084b25
 ```
 
 Import rules:
 
-- URLs are normalized on import.
-- A row with an invalid `url` or `sha256` is skipped and reported.
-- An imported row replaces an existing pin for the same URL. Within one file,
-  the last row for a URL wins.
-- Importing pins doesn't download the files. They are fetched and verified
+- Hashes are lowercased on import.
+- A row where either column isn't 64 hex characters is skipped and reported.
+- An imported row replaces an existing pin with the same URL hash. Within one
+  file, the last row for a URL hash wins.
+- Importing pins doesn't download the files. They are fetched and checked
   against the pin the first time they're shown.

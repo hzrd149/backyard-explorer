@@ -1,3 +1,6 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
+
 /**
  * Trust-on-first-use pins for media whose URL can't be verified by hash.
  *
@@ -6,59 +9,41 @@
  * URL. From then on the URL is served from the local Blossom cache by that
  * hash, and bytes fetched from the URL must match it.
  *
- * Pins live in IndexedDB, keyed by URL so a lookup is a single `get`, and are
- * mirrored in memory at startup so URL rewriting can stay synchronous. Records
- * are flat (see {@link BLOB_PIN_COLUMNS}) so they map one-to-one onto CSV rows
- * for export and import.
+ * A pin exists only for media that was downloaded, hashed and trusted at that
+ * hash, so a record is just two hashes: of the normalized URL, and of the
+ * bytes. Storing the URL's hash rather than the URL gives fixed-size records
+ * and keeps exported pins from listing where media came from. Pins live in
+ * IndexedDB, keyed by URL hash so a lookup is a single `get`, and are mirrored
+ * in memory at startup so URL rewriting can stay synchronous. Each record maps
+ * one-to-one onto a CSV row (see {@link BLOB_PIN_COLUMNS}).
  */
-
-/**
- * - `auto`: pinned without asking: media without a hash the first time it
- *   loaded, or media that didn't match its hash but was served successfully
- * - `accepted`: the user chose to trust bytes that didn't match the URL's
- *   declared hash, or that changed since they were pinned
- */
-export type BlobPinTrust = "auto" | "accepted";
 
 export interface BlobPin {
-  /** Normalized URL (see {@link normalizePinUrl}), the primary key */
-  url: string;
+  /** Lowercase hex sha256 of the normalized URL (see {@link hashPinUrl}), the primary key */
+  urlHash: string;
   /** Lowercase hex sha256 of the trusted bytes */
   sha256: string;
-  trust: BlobPinTrust;
-  /** The hash the URL or event claimed, when the trusted bytes didn't match it */
-  declared?: string;
-  /** MIME type the server reported */
-  type?: string;
-  /** Size in bytes */
-  size?: number;
-  /** Unix seconds the pin was created */
-  created: number;
-  /** Unix seconds the bytes were last seen matching the pin */
-  verified: number;
 }
 
 /** Column order for CSV export and import */
 export const BLOB_PIN_COLUMNS = [
-  "url",
+  "urlHash",
   "sha256",
-  "trust",
-  "declared",
-  "type",
-  "size",
-  "created",
-  "verified",
 ] as const satisfies readonly (keyof BlobPin)[];
 
 const DB_NAME = "backyard-explorer";
-const DB_VERSION = 1;
+/** 2: records are { urlHash, sha256 } instead of URLs with trust metadata */
+const DB_VERSION = 2;
 const STORE = "blob-pins";
 
+const HEX64 = /^[0-9a-f]{64}$/i;
+
+/** URL hash → pin */
 const pins = new Map<string, BlobPin>();
 let database: Promise<IDBDatabase | undefined> | undefined;
 
 /**
- * The key a URL is pinned under: parsed and re-serialized (lowercase host,
+ * The canonical form of a URL: parsed and re-serialized (lowercase host,
  * default port dropped) without the fragment. The query is kept, since signed
  * URLs and size variants serve different bytes.
  */
@@ -75,6 +60,18 @@ export function normalizePinUrl(url: string): string | undefined {
   }
 }
 
+/** The key a URL is pinned under: the sha256 of its normalized form */
+export function hashPinUrl(url: string): string | undefined {
+  const normalized = normalizePinUrl(url);
+  return normalized && bytesToHex(sha256(utf8ToBytes(normalized)));
+}
+
+/** A valid pin with lowercase hashes, or undefined */
+function toPin(urlHash: string, hash: string): BlobPin | undefined {
+  if (!HEX64.test(urlHash) || !HEX64.test(hash)) return undefined;
+  return { urlHash: urlHash.toLowerCase(), sha256: hash.toLowerCase() };
+}
+
 function request<T>(req: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
     req.onsuccess = () => resolve(req.result);
@@ -82,13 +79,31 @@ function request<T>(req: IDBRequest<T>): Promise<T> {
   });
 }
 
+/** Re-key version 1 records ({ url, sha256, trust, … }) by URL hash */
+function migrateFromV1(db: IDBDatabase, tx: IDBTransaction): void {
+  const read = tx.objectStore(STORE).getAll();
+  read.onsuccess = () => {
+    const old = read.result as { url?: string; sha256?: string }[];
+    db.deleteObjectStore(STORE);
+    const store = db.createObjectStore(STORE, { keyPath: "urlHash" });
+    for (const record of old) {
+      const urlHash = record.url && hashPinUrl(record.url);
+      const pin = urlHash && record.sha256 && toPin(urlHash, record.sha256);
+      if (pin) store.put(pin);
+    }
+  };
+}
+
 function openDatabase(): Promise<IDBDatabase | undefined> {
   database ??= new Promise((resolve) => {
     if (typeof indexedDB === "undefined") return resolve(undefined);
     const req = indexedDB.open(DB_NAME, DB_VERSION);
-    req.onupgradeneeded = () => {
-      if (!req.result.objectStoreNames.contains(STORE)) {
-        req.result.createObjectStore(STORE, { keyPath: "url" });
+    req.onupgradeneeded = (event) => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORE)) {
+        db.createObjectStore(STORE, { keyPath: "urlHash" });
+      } else if (event.oldVersion < 2) {
+        migrateFromV1(db, req.transaction!);
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -121,7 +136,10 @@ export async function loadBlobPins(): Promise<void> {
     const all = await request<BlobPin[]>(
       db.transaction(STORE).objectStore(STORE).getAll(),
     );
-    for (const pin of all) pins.set(pin.url, pin);
+    for (const record of all) {
+      const pin = toPin(record.urlHash, record.sha256);
+      if (pin) pins.set(pin.urlHash, pin);
+    }
   } catch (error) {
     console.warn("Failed to load blob pins", error);
   }
@@ -129,40 +147,31 @@ export async function loadBlobPins(): Promise<void> {
 
 /** The pin for a URL, if it has one */
 export function getBlobPin(url: string): BlobPin | undefined {
-  const key = normalizePinUrl(url);
-  return key ? pins.get(key) : undefined;
+  const urlHash = hashPinUrl(url);
+  return urlHash ? pins.get(urlHash) : undefined;
 }
 
-/** Create or replace a pin. Memory updates immediately; IndexedDB follows. */
-export async function saveBlobPin(pin: BlobPin): Promise<BlobPin | undefined> {
-  const url = normalizePinUrl(pin.url);
-  if (!url || !/^[0-9a-f]{64}$/i.test(pin.sha256)) return undefined;
-  const saved: BlobPin = {
-    ...pin,
-    url,
-    sha256: pin.sha256.toLowerCase(),
-    declared: pin.declared?.toLowerCase(),
-  };
-  pins.set(url, saved);
-  await write((store) => store.put(saved));
-  return saved;
-}
-
-/** Record that a URL's bytes still match its pin */
-export function markBlobPinVerified(url: string): void {
-  const pin = getBlobPin(url);
-  if (!pin) return;
-  const now = Math.floor(Date.now() / 1000);
-  // Once an hour is plenty, and spares IndexedDB a write per image load
-  if (now - pin.verified < 3600) return;
-  void saveBlobPin({ ...pin, verified: now });
+/**
+ * Trust a URL at a hash, replacing any earlier pin for it. Memory updates
+ * immediately; IndexedDB follows. Returns undefined for an invalid URL or hash.
+ */
+export async function saveBlobPin(
+  url: string,
+  hash: string,
+): Promise<BlobPin | undefined> {
+  const urlHash = hashPinUrl(url);
+  const pin = urlHash && toPin(urlHash, hash);
+  if (!pin) return undefined;
+  pins.set(pin.urlHash, pin);
+  await write((store) => store.put(pin));
+  return pin;
 }
 
 export async function removeBlobPin(url: string): Promise<void> {
-  const key = normalizePinUrl(url);
-  if (!key) return;
-  pins.delete(key);
-  await write((store) => store.delete(key));
+  const urlHash = hashPinUrl(url);
+  if (!urlHash) return;
+  pins.delete(urlHash);
+  await write((store) => store.delete(urlHash));
 }
 
 export async function clearBlobPins(): Promise<void> {

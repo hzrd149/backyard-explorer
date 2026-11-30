@@ -1,11 +1,5 @@
 import { createSignal, type Signal } from "solid-js";
-import {
-  getBlobPin,
-  markBlobPinVerified,
-  normalizePinUrl,
-  saveBlobPin,
-  type BlobPinTrust,
-} from "./BlobPins";
+import { getBlobPin, normalizePinUrl, saveBlobPin } from "./BlobPins";
 import { isAutoTrustEnabled } from "./ConfigService";
 
 /**
@@ -29,8 +23,6 @@ interface ProxiedSource {
    * A pin for the source URL is accepted too. Empty for URLs without a hash.
    */
   acceptedHashes: string[];
-  /** The hash the event or URL claimed, if any */
-  declared?: string;
   /** True when the proxied URL comes from a pin rather than a declared hash */
   pinned?: boolean;
   /** The URL the event actually referenced */
@@ -102,8 +94,6 @@ export interface PinOffer {
   expected: string[];
   /** sha256 of the bytes the URL served, when the browser could read them */
   actual?: string;
-  /** The hash the event or URL claimed */
-  declared?: string;
   /** True when the URL was pinned and now serves different bytes */
   changed: boolean;
 }
@@ -160,7 +150,6 @@ export function registerProxiedSource(
     ...source,
     sha256: source.sha256.toLowerCase(),
     acceptedHashes: source.acceptedHashes.map((h) => h.toLowerCase()),
-    declared: source.declared?.toLowerCase(),
   });
 }
 
@@ -250,12 +239,11 @@ async function recover(entry: ProxiedSource): Promise<string> {
       proxyBase: entry.proxyBase,
       expected: accepted,
       actual,
-      declared: pin?.declared ?? entry.declared,
       changed: !!pin,
     };
     // The server answered successfully, so trust what it served
     if (canAutoTrust(offer) && !looksLikeErrorPage(blob.type)) {
-      return acceptPinOffer(offer, "auto");
+      return acceptPinOffer(offer);
     }
     throw new RecoveryError(
       pin
@@ -266,8 +254,6 @@ async function recover(entry: ProxiedSource): Promise<string> {
       offer,
     );
   }
-  if (pin?.sha256 === actual) markBlobPinVerified(entry.source);
-
   void uploadToCache(entry.proxyBase, actual, blob);
   return URL.createObjectURL(blob);
 }
@@ -299,13 +285,12 @@ async function mirrorThroughCache(entry: ProxiedSource): Promise<string> {
             url: entry.source,
             proxyBase: entry.proxyBase,
             expected: acceptedHashes(entry),
-            declared: getBlobPin(entry.source)?.declared ?? entry.declared,
             changed: !!getBlobPin(entry.source),
           }
         : undefined;
     if (offer && canAutoTrust(offer)) {
       try {
-        return await acceptPinOffer(offer, "auto");
+        return await acceptPinOffer(offer);
       } catch {
         // Fall through to let the user decide
       }
@@ -466,7 +451,6 @@ export function getPinOffer(
 
 interface FetchedBlob {
   sha256: string;
-  size?: number;
   type?: string;
   /** The bytes, when the browser downloaded them itself */
   blob?: Blob;
@@ -498,7 +482,6 @@ async function fetchAndHash(
       const type = res.headers.get("Content-Type") ?? "";
       return {
         sha256: await sha256Hex(data),
-        size: data.byteLength,
         type: type || undefined,
         blob: new Blob([data], { type }),
       };
@@ -534,18 +517,13 @@ async function mirrorWithoutHash(
     );
   }
   const descriptor = (await res.json().catch(() => undefined)) as
-    { sha256?: unknown; size?: unknown; type?: unknown } | undefined;
+    { sha256?: unknown; type?: unknown } | undefined;
   if (typeof descriptor?.sha256 !== "string" || !HEX64.test(descriptor.sha256))
     throw new Error(`${why}, and the Blossom cache's mirror gave no hash`);
   return {
     sha256: descriptor.sha256.toLowerCase(),
-    size: typeof descriptor.size === "number" ? descriptor.size : undefined,
     type: typeof descriptor.type === "string" ? descriptor.type : undefined,
   };
-}
-
-function now(): number {
-  return Math.floor(Date.now() / 1000);
 }
 
 /**
@@ -553,16 +531,12 @@ function now(): number {
  * the next attempt to load the URL. Reuses the bytes that failed verification
  * when the browser still has them. Returns the URL to show them from.
  */
-export async function acceptPinOffer(
-  offer: PinOffer,
-  trust: BlobPinTrust = "accepted",
-): Promise<string> {
+export async function acceptPinOffer(offer: PinOffer): Promise<string> {
   const kept = unverifiedBytes.get(offer.url);
   const fetched: FetchedBlob =
     kept && offer.actual
       ? {
           sha256: offer.actual,
-          size: kept.size,
           type: kept.type || undefined,
           blob: kept,
         }
@@ -571,16 +545,7 @@ export async function acceptPinOffer(
     throw new Error(`${hostOf(offer.url)} served a web page, not the file`);
   }
 
-  const pin = await saveBlobPin({
-    url: offer.url,
-    sha256: fetched.sha256,
-    trust,
-    declared: offer.declared,
-    type: fetched.type,
-    size: fetched.size,
-    created: now(),
-    verified: now(),
-  });
+  const pin = await saveBlobPin(offer.url, fetched.sha256);
   if (!pin) throw new Error(`Couldn't pin ${offer.url}`);
   unverifiedBytes.delete(offer.url);
 
@@ -647,15 +612,7 @@ async function autoPin(url: string, proxyBase: string): Promise<void> {
     }
     // The user may have accepted other bytes for it meanwhile
     if (getBlobPin(url)) return;
-    await saveBlobPin({
-      url,
-      sha256: fetched.sha256,
-      trust: "auto",
-      type: fetched.type,
-      size: fetched.size,
-      created: now(),
-      verified: now(),
-    });
+    await saveBlobPin(url, fetched.sha256);
   } catch (error) {
     console.debug(`Could not pin ${url}`, error);
   }

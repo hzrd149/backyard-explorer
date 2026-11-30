@@ -174,7 +174,6 @@ function transformBud01Url(
     registerProxiedSource(proxied, {
       sha256: hash,
       acceptedHashes: [...new Set([declared ?? parsed.hash, parsed.hash])],
-      declared: declared ?? parsed.hash,
       pinned: !!pin,
       source: url,
       proxyBase,
@@ -219,7 +218,7 @@ function transformPlainUrl(
     return null;
   }
 
-  const ext = getFileExtension(url, type ?? pin?.type);
+  const ext = getFileExtension(url, type);
   const proxyUrl = new URL(`/${hash}${ext ? `.${ext}` : ""}`, proxyBase);
   proxyUrl.searchParams.append("sx", urlObj.hostname);
   if (pubkey) proxyUrl.searchParams.append("as", pubkey);
@@ -228,7 +227,6 @@ function transformPlainUrl(
   registerProxiedSource(proxied, {
     sha256: hash,
     acceptedHashes: declared ? [declared] : [],
-    declared,
     pinned: !!pin,
     source: url,
     proxyBase,
