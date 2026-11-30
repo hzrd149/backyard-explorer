@@ -183,3 +183,66 @@ export async function clearBlobPins(): Promise<void> {
 export function listBlobPins(): BlobPin[] {
   return [...pins.values()];
 }
+
+/** Trust many pins at once, e.g. from an import, in one IndexedDB transaction */
+export async function saveBlobPins(list: BlobPin[]): Promise<void> {
+  for (const pin of list) pins.set(pin.urlHash, pin);
+  const db = await openDatabase();
+  if (!db || list.length === 0) return;
+  try {
+    const tx = db.transaction(STORE, "readwrite");
+    const store = tx.objectStore(STORE);
+    for (const pin of list) store.put(pin);
+    await new Promise<void>((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+  } catch (error) {
+    console.warn("Failed to save blob pins", error);
+  }
+}
+
+const CSV_HEADER = BLOB_PIN_COLUMNS.join(",");
+
+/** Pins as CSV: an `urlHash,sha256` header, then one row per pin (CRLF) */
+export function blobPinsToCsv(list: BlobPin[]): string {
+  const rows = list.map((pin) => BLOB_PIN_COLUMNS.map((c) => pin[c]).join(","));
+  return [CSV_HEADER, ...rows].map((row) => `${row}\r\n`).join("");
+}
+
+export interface ParsedBlobPins {
+  /** Valid pins, one per URL hash (the last row for a URL hash wins) */
+  pins: BlobPin[];
+  /** 1-based line numbers of rows that weren't two 64-character hex hashes */
+  skipped: number[];
+}
+
+/**
+ * Read pins from CSV. The header row is optional, blank lines are ignored,
+ * and hashes are lowercased.
+ */
+export function parseBlobPinsCsv(text: string): ParsedBlobPins {
+  const found = new Map<string, BlobPin>();
+  const skipped: number[] = [];
+  let first = true;
+  text
+    .replace(/^\uFEFF/, "")
+    .split(/\r\n|\n|\r/)
+    .forEach((line, index) => {
+      if (!line.trim()) return;
+      const fields = line.split(",").map((f) => f.trim().replace(/^"|"$/g, ""));
+      const isHeader =
+        first && fields.join(",").toLowerCase() === CSV_HEADER.toLowerCase();
+      first = false;
+      if (isHeader) return;
+      const pin = fields.length === 2 ? toPin(fields[0], fields[1]) : undefined;
+      if (!pin) {
+        skipped.push(index + 1);
+        return;
+      }
+      found.delete(pin.urlHash);
+      found.set(pin.urlHash, pin);
+    });
+  return { pins: [...found.values()], skipped };
+}

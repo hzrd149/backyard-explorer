@@ -2,12 +2,15 @@ import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   BLOB_PIN_COLUMNS,
+  blobPinsToCsv,
   clearBlobPins,
   getBlobPin,
   hashPinUrl,
   listBlobPins,
   normalizePinUrl,
+  parseBlobPinsCsv,
   saveBlobPin,
+  saveBlobPins,
 } from "../src/services/BlobPins";
 
 const HASH = "f4153a3d388eda4688c9b05cf2e5d11ecbd8d0909ddc706470c62741764aabcd";
@@ -60,5 +63,47 @@ describe("blob pins", () => {
   it("stores exactly the CSV columns", async () => {
     const saved = await saveBlobPin(URL, HASH);
     expect(Object.keys(saved!).sort()).toEqual([...BLOB_PIN_COLUMNS].sort());
+  });
+});
+
+describe("blob pin CSV", () => {
+  beforeEach(() => clearBlobPins());
+
+  it("writes a header and one fixed-width row per pin", async () => {
+    await saveBlobPin(URL, HASH);
+    const csv = blobPinsToCsv(listBlobPins());
+    expect(csv).toBe(`urlHash,sha256\r\n${URL_HASH},${HASH}\r\n`);
+    expect(csv.split("\r\n")[1]).toHaveLength(129);
+  });
+
+  it("round-trips through import", async () => {
+    await saveBlobPin(URL, HASH);
+    await saveBlobPin("https://example.com/dog.png", OTHER);
+    const csv = blobPinsToCsv(listBlobPins());
+    await clearBlobPins();
+    const { pins, skipped } = parseBlobPinsCsv(csv);
+    await saveBlobPins(pins);
+    expect(skipped).toEqual([]);
+    expect(getBlobPin(URL)?.sha256).toBe(HASH);
+    expect(getBlobPin("https://example.com/dog.png")?.sha256).toBe(OTHER);
+  });
+
+  it("skips invalid rows, ignores blank lines and lets the last row win", () => {
+    const csv = [
+      "urlHash,sha256",
+      `${URL_HASH.toUpperCase()},${HASH}`,
+      "",
+      "not,hashes",
+      `${URL_HASH},${OTHER},extra`,
+      `${URL_HASH},${OTHER}`,
+    ].join("\n");
+    expect(parseBlobPinsCsv(csv)).toEqual({
+      pins: [{ urlHash: URL_HASH, sha256: OTHER }],
+      skipped: [4, 5],
+    });
+  });
+
+  it("accepts files without a header", () => {
+    expect(parseBlobPinsCsv(`${URL_HASH},${HASH}`).pins).toHaveLength(1);
   });
 });

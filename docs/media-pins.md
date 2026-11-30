@@ -115,6 +115,8 @@ urlHash,sha256
 
 When importing:
 
+- Accept the file with or without the header row, and ignore blank lines and
+  LF-only line endings, so hand-edited files still import.
 - Lowercase both hashes.
 - Skip and report any row where either column isn't 64 hex characters.
 - A row replaces any existing pin with the same URL hash. Within one file, the
@@ -127,4 +129,5 @@ normalization and URL hashing, `src/services/BlobRecovery.ts` creates and
 checks pins, and `src/services/BlossomService.ts` rewrites pinned URLs to the
 Blossom cache. Pins are kept in IndexedDB (database `backyard-explorer`, store
 `blob-pins`, key path `urlHash`) as `{ urlHash, sha256 }` records, the same
-shape as a CSV row. CSV export and import aren't implemented yet.
+shape as a CSV row. The settings dialog exports all pins as
+`media-pins-<date>.csv` and imports a CSV into the existing pins.

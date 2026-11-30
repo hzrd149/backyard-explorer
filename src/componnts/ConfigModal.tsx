@@ -10,7 +10,13 @@ import {
   type Config,
   type LookupProviderId,
 } from "../services/ConfigService";
-import { clearBlobPins, listBlobPins } from "../services/BlobPins";
+import {
+  blobPinsToCsv,
+  clearBlobPins,
+  listBlobPins,
+  parseBlobPinsCsv,
+  saveBlobPins,
+} from "../services/BlobPins";
 
 interface ConfigModalProps {
   isOpen: boolean;
@@ -115,6 +121,41 @@ export default function ConfigModal(props: ConfigModalProps) {
     currentConfig.autoTrustMedia !== false,
   );
   const [pinCount, setPinCount] = createSignal(listBlobPins().length);
+  const [pinMessage, setPinMessage] = createSignal<string>();
+
+  const exportPins = () => {
+    const blob = new Blob([blobPinsToCsv(listBlobPins())], {
+      type: "text/csv",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `media-pins-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+  };
+
+  const importPins = async (file: File) => {
+    try {
+      const { pins, skipped } = parseBlobPinsCsv(await file.text());
+      await saveBlobPins(pins);
+      setPinCount(listBlobPins().length);
+      const lines =
+        skipped.length > 5
+          ? `${skipped.slice(0, 5).join(", ")}, …`
+          : skipped.join(", ");
+      setPinMessage(
+        `Imported ${pins.length} ${pins.length === 1 ? "pin" : "pins"}` +
+          (skipped.length
+            ? `, skipped ${skipped.length} invalid ${skipped.length === 1 ? "row" : "rows"} (line ${lines})`
+            : ""),
+      );
+    } catch (error) {
+      setPinMessage(
+        `Couldn't import ${file.name}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  };
 
   const [saveSuccess, setSaveSuccess] = createSignal(false);
 
@@ -316,10 +357,35 @@ export default function ConfigModal(props: ConfigModalProps) {
               place of a file are never pinned, and a pinned file that changes
               always asks.
             </div>
-            <div class="flex items-center gap-3 text-sm text-base-content/70">
+            <div class="flex flex-wrap items-center gap-3 text-sm text-base-content/70">
               <span>
                 {pinCount()} pinned {pinCount() === 1 ? "URL" : "URLs"}
               </span>
+              <button
+                type="button"
+                class="btn btn-sm"
+                disabled={pinCount() === 0}
+                onClick={exportPins}
+                title="Download the pins as a CSV of URL hashes and file hashes"
+              >
+                Export CSV
+              </button>
+              <label
+                class="btn btn-sm"
+                title="Trust the pins in a CSV exported from this or another app"
+              >
+                Import CSV
+                <input
+                  type="file"
+                  accept=".csv,text/csv"
+                  class="hidden"
+                  onChange={(e) => {
+                    const file = e.currentTarget.files?.[0];
+                    e.currentTarget.value = "";
+                    if (file) void importPins(file);
+                  }}
+                />
+              </label>
               <button
                 type="button"
                 class="btn btn-sm"
@@ -329,11 +395,17 @@ export default function ConfigModal(props: ConfigModalProps) {
                     return;
                   await clearBlobPins();
                   setPinCount(listBlobPins().length);
+                  setPinMessage(undefined);
                 }}
               >
                 Forget all pins
               </button>
             </div>
+            <Show when={pinMessage()}>
+              <div class="text-sm text-base-content/70" role="status">
+                {pinMessage()}
+              </div>
+            </Show>
           </fieldset>
 
           {/* Lookup Providers */}
