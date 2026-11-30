@@ -1,5 +1,5 @@
 import type { NostrEvent } from "nostr-tools";
-import { For, Show } from "solid-js";
+import { For } from "solid-js";
 import UserAvatar from "../UserAvatar";
 import UserName from "../UserName";
 import Hashtag from "../Hashtag";
@@ -124,9 +124,7 @@ export default function PicturePostCard(props: PicturePostCardProps) {
                     placeholderClass="w-[36rem] max-w-full"
                   />
                 </a>
-                <Show when={attachments[0].proxied}>
-                  <ProxiedBadge />
-                </Show>
+                <ProxiedBadge src={attachments[0].url} />
               </div>
             ) : (
               // Multiple images - display in grid
@@ -148,9 +146,9 @@ export default function PicturePostCard(props: PicturePostCardProps) {
                           class="w-full h-full rounded-lg object-cover"
                         />
                       </a>
-                      <Show when={attachment.proxied}>
-                        <ProxiedBadge />
-                      </Show>
+                      <ProxiedBadge
+                        src={attachment.thumbnail ?? attachment.url}
+                      />
                     </div>
                   )}
                 </For>

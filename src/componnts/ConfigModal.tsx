@@ -10,6 +10,7 @@ import {
   type Config,
   type LookupProviderId,
 } from "../services/ConfigService";
+import { clearBlobPins, listBlobPins } from "../services/BlobPins";
 
 interface ConfigModalProps {
   isOpen: boolean;
@@ -107,6 +108,13 @@ export default function ConfigModal(props: ConfigModalProps) {
   const [blossomProxy, setBlossomProxy] = createSignal(
     currentConfig.blossomProxy || "",
   );
+  const [autoPinMedia, setAutoPinMedia] = createSignal(
+    currentConfig.autoPinMedia !== false,
+  );
+  const [autoTrustMedia, setAutoTrustMedia] = createSignal(
+    currentConfig.autoTrustMedia !== false,
+  );
+  const [pinCount, setPinCount] = createSignal(listBlobPins().length);
 
   const [saveSuccess, setSaveSuccess] = createSignal(false);
 
@@ -201,6 +209,8 @@ export default function ConfigModal(props: ConfigModalProps) {
           ? enabledProviders
           : DEFAULT_LOOKUP_PROVIDERS,
       blossomProxy: blossomProxy().trim() || undefined,
+      autoPinMedia: autoPinMedia(),
+      autoTrustMedia: autoTrustMedia(),
     };
 
     // Show success message before reload
@@ -267,6 +277,62 @@ export default function ConfigModal(props: ConfigModalProps) {
             <div class="text-xs text-base-content/60">
               Blossom proxy server URL for caching blossom files. A server on
               localhost:24242 is detected automatically.
+            </div>
+          </fieldset>
+
+          {/* Media pins */}
+          <fieldset class="w-full min-w-0 space-y-1">
+            <label class="label cursor-pointer justify-start gap-3">
+              <input
+                type="checkbox"
+                class="toggle"
+                checked={autoPinMedia()}
+                onChange={(e) => setAutoPinMedia(e.currentTarget.checked)}
+              />
+              <span class="label-text font-semibold">
+                Pin media without hashes
+              </span>
+            </label>
+            <div class="text-xs text-base-content/60">
+              The first time media without a hash loads, its hash is pinned to
+              its URL and the file is cached by the Blossom proxy, like trusting
+              an SSH host key on first use. Media whose hash doesn't match can
+              be trusted and pinned from its error placeholder.
+            </div>
+            <label class="label cursor-pointer justify-start gap-3 pt-2">
+              <input
+                type="checkbox"
+                class="toggle"
+                checked={autoTrustMedia()}
+                onChange={(e) => setAutoTrustMedia(e.currentTarget.checked)}
+              />
+              <span class="label-text font-semibold">
+                Trust media that loads successfully
+              </span>
+            </label>
+            <div class="text-xs text-base-content/60">
+              When a file doesn't match its hash but its server answered without
+              an error, pin and cache it without asking. Web pages served in
+              place of a file are never pinned, and a pinned file that changes
+              always asks.
+            </div>
+            <div class="flex items-center gap-3 text-sm text-base-content/70">
+              <span>
+                {pinCount()} pinned {pinCount() === 1 ? "URL" : "URLs"}
+              </span>
+              <button
+                type="button"
+                class="btn btn-sm"
+                disabled={pinCount() === 0}
+                onClick={async () => {
+                  if (!confirm("Forget every media URL pinned to a hash?"))
+                    return;
+                  await clearBlobPins();
+                  setPinCount(listBlobPins().length);
+                }}
+              >
+                Forget all pins
+              </button>
             </div>
           </fieldset>
 

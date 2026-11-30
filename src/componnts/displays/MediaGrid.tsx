@@ -75,9 +75,7 @@ export default function MediaGrid(props: MediaGridProps) {
                       />
                     </Show>
                   </a>
-                  <Show when={item.proxied}>
-                    <ProxiedBadge />
-                  </Show>
+                  <ProxiedBadge src={item.thumbnail ?? item.url} />
                 </div>
                 <div class="flex items-center gap-1.5 px-0.5 text-xs text-base-content/70 min-w-0">
                   <UserAvatar pubkey={item.event.pubkey} size="xs" />

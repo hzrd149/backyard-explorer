@@ -1,4 +1,4 @@
-import { For, Show } from "solid-js";
+import { For } from "solid-js";
 import {
   getParsedContent,
   links,
@@ -69,7 +69,6 @@ function renderNode(node: Content, props: RichContentProps) {
             <ImagePreview
               url={item.url}
               alt={item.alt}
-              proxied={item.proxied}
               onOpen={lightboxClickHandler(
                 () => [item],
                 () => 0,
@@ -87,7 +86,6 @@ function renderNode(node: Content, props: RichContentProps) {
               url={item.url}
               thumbnail={item.thumbnail}
               alt={item.alt}
-              proxied={item.proxied}
             />
           </div>
         );
@@ -128,9 +126,7 @@ function renderNode(node: Content, props: RichContentProps) {
                     placeholderClass="h-48"
                   />
                 </a>
-                <Show when={item.proxied}>
-                  <ProxiedBadge />
-                </Show>
+                <ProxiedBadge src={item.thumbnail ?? item.url} />
               </div>
             )}
           </For>

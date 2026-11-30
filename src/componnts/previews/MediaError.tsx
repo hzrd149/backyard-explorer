@@ -1,7 +1,11 @@
-import { createSignal } from "solid-js";
+import { createSignal, Show } from "solid-js";
 import {
+  acceptPinOffer,
   describeMediaError,
   getOriginalUrl,
+  getPinOffer,
+  retryMedia,
+  type PinOffer,
 } from "../../services/BlobRecovery";
 
 export interface MediaFailure {
@@ -11,21 +15,35 @@ export interface MediaFailure {
   url: string;
   /** Undefined while the cause is still being worked out */
   message?: string;
+  /** Set when the file loaded but its hash couldn't be verified */
+  offer?: PinOffer;
+  /** Pin the offered file's hash and load it again */
+  trust?: () => Promise<void>;
 }
 
 /**
  * Track why a media element failed. Call `fail` from its error handler and
- * `reset` when its source changes.
+ * `reset` when its source changes. `onRetry` runs when the user trusts an
+ * unverified file, before the element loads again.
  */
-export function createMediaFailure() {
+export function createMediaFailure(onRetry?: () => void) {
   const [failure, setFailure] = createSignal<MediaFailure>();
 
   const fail = (el: HTMLImageElement | HTMLMediaElement) => {
     const src = el.getAttribute("src") ?? "";
-    setFailure({ src, url: getOriginalUrl(src) });
+    const offer = getPinOffer(el);
+    const trust = offer
+      ? async () => {
+          await acceptPinOffer(offer);
+          setFailure(undefined);
+          onRetry?.();
+          retryMedia(el);
+        }
+      : undefined;
+    const base = { src, url: getOriginalUrl(src), offer, trust };
+    setFailure(base);
     describeMediaError(el).then((message) => {
-      if (failure()?.src === src)
-        setFailure({ src, url: getOriginalUrl(src), message });
+      if (failure()?.src === src) setFailure({ ...base, message });
     });
   };
 
@@ -51,6 +69,25 @@ function hostOf(url: string): string {
 export default function MediaError(props: MediaErrorProps) {
   const label = () =>
     props.kind === "video" ? "Video failed to load" : "Image failed to load";
+  const [trusting, setTrusting] = createSignal(false);
+  const [trustError, setTrustError] = createSignal<string>();
+
+  const trust = async (e: MouseEvent) => {
+    // The placeholder often sits inside a link or a lightbox trigger
+    e.preventDefault();
+    e.stopPropagation();
+    const run = props.failure.trust;
+    if (!run || trusting()) return;
+    setTrusting(true);
+    setTrustError(undefined);
+    try {
+      await run();
+    } catch (error) {
+      setTrustError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setTrusting(false);
+    }
+  };
 
   return (
     <div
@@ -60,7 +97,7 @@ export default function MediaError(props: MediaErrorProps) {
       title={`${label()}\n${props.failure.url}${
         props.failure.message ? `\n${props.failure.message}` : ""
       }`}
-      role="img"
+      role={props.failure.trust ? "group" : "img"}
       aria-label={`${label()}: ${props.failure.message ?? props.failure.url}`}
     >
       <svg
@@ -85,6 +122,31 @@ export default function MediaError(props: MediaErrorProps) {
       <span class="max-w-full truncate font-mono text-[10px] opacity-60">
         {hostOf(props.failure.url)}
       </span>
+      <Show when={props.failure.trust}>
+        <button
+          type="button"
+          class="btn btn-sm btn-warning mt-2"
+          disabled={trusting()}
+          onClick={trust}
+          title={
+            props.failure.offer?.changed
+              ? "Pin the new file's hash to this URL and load it from now on"
+              : "Pin this file's hash to its URL and load it from now on, like trusting a new SSH host key"
+          }
+        >
+          <Show when={trusting()}>
+            <span class="loading loading-spinner loading-sm" />
+          </Show>
+          {props.failure.offer?.changed
+            ? "Trust the new file"
+            : "Trust and pin this file"}
+        </button>
+      </Show>
+      <Show when={trustError()}>
+        <span class="line-clamp-2 max-w-full break-words text-xs text-error">
+          {trustError()}
+        </span>
+      </Show>
     </div>
   );
 }

@@ -1,5 +1,16 @@
+import { createSignal, type Signal } from "solid-js";
+import {
+  getBlobPin,
+  markBlobPinVerified,
+  normalizePinUrl,
+  saveBlobPin,
+  type BlobPinTrust,
+} from "./BlobPins";
+import { isAutoTrustEnabled } from "./ConfigService";
+
 /**
- * Recovers media the local Blossom proxy could not find.
+ * Recovers media the local Blossom proxy could not find, and pins media that
+ * can't be verified by hash (see BlobPins).
  *
  * Media URLs are rewritten to the local Blossom cache, which looks for the blob
  * on known Blossom servers. Some hosts (e.g. nostpic.com/media/<id>/<sha256>.webp)
@@ -14,9 +25,14 @@ interface ProxiedSource {
   sha256: string;
   /**
    * Hashes the original bytes may verify against: the declared imeta `x` and
-   * the hash in the URL, which differ on NIP-96 servers that transcode uploads
+   * the hash in the URL, which differ on NIP-96 servers that transcode uploads.
+   * A pin for the source URL is accepted too. Empty for URLs without a hash.
    */
   acceptedHashes: string[];
+  /** The hash the event or URL claimed, if any */
+  declared?: string;
+  /** True when the proxied URL comes from a pin rather than a declared hash */
+  pinned?: boolean;
   /** The URL the event actually referenced */
   source: string;
   /** Base URL of the Blossom cache the proxied URL points at */
@@ -26,12 +42,109 @@ interface ProxiedSource {
 
 /** Proxied URL (without fragment) → where it came from */
 const sources = new Map<string, ProxiedSource>();
-/** sha256 → object URL of verified bytes, or the in-flight recovery */
+/** Source URL → object URL of verified bytes, or the in-flight recovery */
 const recovered = new Map<string, Promise<string>>();
+/** Elements showing recovered bytes: the proxied src they replaced, and the URL now shown */
+const recoveredFrom = new WeakMap<Element, { from: string; to: string }>();
+
+export type MediaStatus = "loading" | "loaded" | "failed";
+/** src (without fragment) → whether media at it last loaded or failed */
+const statuses = new Map<string, Signal<MediaStatus>>();
+
+function statusSignal(src: string): Signal<MediaStatus> {
+  const key = stripFragment(src);
+  let signal = statuses.get(key);
+  if (!signal) {
+    signal = createSignal<MediaStatus>("loading");
+    statuses.set(key, signal);
+  }
+  return signal;
+}
+
+/**
+ * Whether media at a src has loaded, reactively. Recovered media counts
+ * toward the proxied src it replaced.
+ */
+export function getMediaStatus(src: string): MediaStatus {
+  return statusSignal(src)[0]();
+}
+
+/** The src an element's load state is tracked under */
+function statusKey(el: Element): string | undefined {
+  const src = el.getAttribute("src");
+  if (!src) return undefined;
+  const recovered = recoveredFrom.get(el);
+  return recovered?.to === src ? recovered.from : stripFragment(src);
+}
+
+function setStatus(el: Element, status: MediaStatus): void {
+  const key = statusKey(el);
+  if (key) statusSignal(key)[1](status);
+}
+
 /** Elements whose current failure we already handled and let through */
 const givenUp = new WeakMap<Element, string>();
 /** Why recovery failed for an element's src, for the error placeholder */
-const failureReasons = new WeakMap<Element, { src: string; reason: string }>();
+const failureReasons = new WeakMap<
+  Element,
+  { src: string; reason: string; offer?: PinOffer }
+>();
+
+/**
+ * Media whose hash couldn't be verified, which the user may choose to trust
+ * and pin (like accepting an unknown SSH host key)
+ */
+export interface PinOffer {
+  /** The URL the event referenced */
+  url: string;
+  proxyBase: string;
+  /** Hashes the bytes were expected to match */
+  expected: string[];
+  /** sha256 of the bytes the URL served, when the browser could read them */
+  actual?: string;
+  /** The hash the event or URL claimed */
+  declared?: string;
+  /** True when the URL was pinned and now serves different bytes */
+  changed: boolean;
+}
+
+class RecoveryError extends Error {
+  readonly offer?: PinOffer;
+  constructor(message: string, offer?: PinOffer) {
+    super(message);
+    this.offer = offer;
+  }
+}
+
+/** Bytes that failed verification, kept so trusting them needs no refetch */
+const unverifiedBytes = new Map<string, Blob>();
+const MAX_UNVERIFIED = 16;
+
+function keepUnverified(url: string, blob: Blob): void {
+  unverifiedBytes.delete(url);
+  unverifiedBytes.set(url, blob);
+  while (unverifiedBytes.size > MAX_UNVERIFIED) {
+    unverifiedBytes.delete(unverifiedBytes.keys().next().value!);
+  }
+}
+
+const HEX64 = /^[0-9a-f]{64}$/i;
+
+/**
+ * An error page served with a success status (e.g. an SPA fallback) must not
+ * be pinned as the file
+ */
+function looksLikeErrorPage(type: string | undefined): boolean {
+  return !!type && /^text\/html\b/i.test(type);
+}
+
+/**
+ * Pin unverified bytes without asking: only for URLs that weren't pinned
+ * before (a pinned file that changed always asks), when the setting is on
+ */
+function canAutoTrust(offer: PinOffer): boolean {
+  return !offer.changed && isAutoTrustEnabled();
+}
 
 function stripFragment(url: string): string {
   const hash = url.indexOf("#");
@@ -47,7 +160,15 @@ export function registerProxiedSource(
     ...source,
     sha256: source.sha256.toLowerCase(),
     acceptedHashes: source.acceptedHashes.map((h) => h.toLowerCase()),
+    declared: source.declared?.toLowerCase(),
   });
+}
+
+/** True when a src is served from the cache because its URL was pinned */
+export function isPinnedProxyUrl(src: string): boolean {
+  const entry = sources.get(stripFragment(src));
+  // Checked live, since the user may trust the file after the URL was rewritten
+  return !!entry && (entry.pinned === true || !!getBlobPin(entry.source));
 }
 
 async function sha256Hex(data: ArrayBuffer): Promise<string> {
@@ -58,23 +179,23 @@ async function sha256Hex(data: ArrayBuffer): Promise<string> {
 }
 
 function cacheUrl(
-  entry: ProxiedSource,
+  proxyBase: string,
   sha256: string,
   query?: URLSearchParams,
 ): string {
-  const url = new URL(`/${sha256}`, entry.proxyBase);
+  const url = new URL(`/${sha256}`, proxyBase);
   if (query) url.search = query.toString();
   return url.toString();
 }
 
 /** Store verified bytes in the local cache. Failures only cost the next run a refetch. */
 async function uploadToCache(
-  entry: ProxiedSource,
+  proxyBase: string,
   sha256: string,
   blob: Blob,
 ): Promise<void> {
   try {
-    const res = await fetch(cacheUrl(entry, sha256), {
+    const res = await fetch(cacheUrl(proxyBase, sha256), {
       method: "PUT",
       body: blob,
       headers: blob.type ? { "Content-Type": blob.type } : undefined,
@@ -88,6 +209,12 @@ async function uploadToCache(
   } catch (error) {
     console.warn(`Failed to upload ${sha256} to Blossom cache`, error);
   }
+}
+
+/** Hashes the original bytes may match: the URL's pin, then its declared hashes */
+function acceptedHashes(entry: ProxiedSource): string[] {
+  const pin = getBlobPin(entry.source);
+  return [...new Set([...(pin ? [pin.sha256] : []), ...entry.acceptedHashes])];
 }
 
 /**
@@ -111,26 +238,51 @@ async function recover(entry: ProxiedSource): Promise<string> {
 
   const data = await res.arrayBuffer();
   const actual = await sha256Hex(data);
-  if (!entry.acceptedHashes.includes(actual)) {
-    throw new Error(
-      `Not in the Blossom cache, and the file from ${host} doesn't match its hash ` +
-        `(expected ${entry.acceptedHashes.map(short).join(" or ")}, got ${short(actual)})`,
-    );
-  }
-
   const blob = new Blob([data], {
     type: res.headers.get("Content-Type") ?? "",
   });
-  void uploadToCache(entry, actual, blob);
+  const pin = getBlobPin(entry.source);
+  const accepted = acceptedHashes(entry);
+  if (!accepted.includes(actual)) {
+    keepUnverified(entry.source, blob);
+    const offer: PinOffer = {
+      url: entry.source,
+      proxyBase: entry.proxyBase,
+      expected: accepted,
+      actual,
+      declared: pin?.declared ?? entry.declared,
+      changed: !!pin,
+    };
+    // The server answered successfully, so trust what it served
+    if (canAutoTrust(offer) && !looksLikeErrorPage(blob.type)) {
+      return acceptPinOffer(offer, "auto");
+    }
+    throw new RecoveryError(
+      pin
+        ? `The file from ${host} changed since it was pinned ` +
+            `(pinned ${short(pin.sha256)}, got ${short(actual)})`
+        : `Not in the Blossom cache, and the file from ${host} doesn't match its hash ` +
+            `(expected ${accepted.map(short).join(" or ")}, got ${short(actual)})`,
+      offer,
+    );
+  }
+  if (pin?.sha256 === actual) markBlobPinVerified(entry.source);
+
+  void uploadToCache(entry.proxyBase, actual, blob);
   return URL.createObjectURL(blob);
 }
 
 async function mirrorThroughCache(entry: ProxiedSource): Promise<string> {
   const host = hostOf(entry.source);
+  const sha256 = getBlobPin(entry.source)?.sha256 ?? entry.sha256;
   let res: Response;
   try {
     res = await fetch(
-      cacheUrl(entry, entry.sha256, new URLSearchParams({ url: entry.source })),
+      cacheUrl(
+        entry.proxyBase,
+        sha256,
+        new URLSearchParams({ url: entry.source }),
+      ),
       { method: "PUT", credentials: "omit" },
     );
   } catch {
@@ -140,23 +292,46 @@ async function mirrorThroughCache(entry: ProxiedSource): Promise<string> {
   }
   if (!res.ok) {
     const detail = await res.text().catch(() => "");
-    throw new Error(
+    // 409: the cache fetched the file but it didn't match the hash
+    const offer: PinOffer | undefined =
+      res.status === 409
+        ? {
+            url: entry.source,
+            proxyBase: entry.proxyBase,
+            expected: acceptedHashes(entry),
+            declared: getBlobPin(entry.source)?.declared ?? entry.declared,
+            changed: !!getBlobPin(entry.source),
+          }
+        : undefined;
+    if (offer && canAutoTrust(offer)) {
+      try {
+        return await acceptPinOffer(offer, "auto");
+      } catch {
+        // Fall through to let the user decide
+      }
+    }
+    throw new RecoveryError(
       `Not in the Blossom cache, ${host} blocked the browser (network or CORS), ` +
         `and the cache couldn't mirror it: ${httpStatus(res)}${detail ? ` (${detail.trim().slice(0, 200)})` : ""}`,
+      offer,
     );
   }
   // A fresh URL, so the browser doesn't reuse the failed response
   const ext = entry.ext ? `.${entry.ext}` : "";
-  return new URL(`/${entry.sha256}${ext}`, entry.proxyBase).toString();
+  return new URL(`/${sha256}${ext}`, entry.proxyBase).toString();
 }
 
 function recoverOnce(entry: ProxiedSource): Promise<string> {
-  let pending = recovered.get(entry.sha256);
+  let pending = recovered.get(entry.source);
   if (!pending) {
     pending = recover(entry);
     // Forget failures so a later render can try again
-    pending.catch(() => recovered.delete(entry.sha256));
-    recovered.set(entry.sha256, pending);
+    pending.catch(() => {
+      if (recovered.get(entry.source) === pending) {
+        recovered.delete(entry.source);
+      }
+    });
+    recovered.set(entry.source, pending);
   }
   return pending;
 }
@@ -171,11 +346,15 @@ function onMediaError(event: Event): void {
   if (!src) return;
   if (givenUp.get(el) === src) {
     givenUp.delete(el);
+    setStatus(el, "failed");
     return;
   }
 
   const entry = sources.get(stripFragment(src));
-  if (!entry) return;
+  if (!entry) {
+    setStatus(el, "failed");
+    return;
+  }
 
   // Hold the error back from the component until recovery has had a go
   event.stopImmediatePropagation();
@@ -185,6 +364,7 @@ function onMediaError(event: Event): void {
     (url) => {
       // The component moved on to another source in the meantime
       if (el.getAttribute("src") !== src) return;
+      recoveredFrom.set(el, { from: stripFragment(src), to: url + fragment });
       el.setAttribute("src", url + fragment);
     },
     (error) => {
@@ -193,6 +373,7 @@ function onMediaError(event: Event): void {
       failureReasons.set(el, {
         src,
         reason: error instanceof Error ? error.message : String(error),
+        offer: error instanceof RecoveryError ? error.offer : undefined,
       });
       givenUp.set(el, src);
       el.dispatchEvent(new Event("error"));
@@ -275,12 +456,238 @@ export async function describeMediaError(
   return parts.join(". ") || "The file could not be loaded";
 }
 
+/** The pin offer for an element's failed src, if its hash couldn't be verified */
+export function getPinOffer(
+  el: HTMLImageElement | HTMLMediaElement,
+): PinOffer | undefined {
+  const failure = failureReasons.get(el);
+  return failure?.src === el.getAttribute("src") ? failure.offer : undefined;
+}
+
+interface FetchedBlob {
+  sha256: string;
+  size?: number;
+  type?: string;
+  /** The bytes, when the browser downloaded them itself */
+  blob?: Blob;
+}
+
+/** Larger files are left to the cache to download instead of the browser */
+const MAX_BROWSER_HASH_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Download a URL and hash it, with no expected hash. Falls back to asking the
+ * cache to mirror it (BUD-04 PUT /mirror) when the browser can't read it,
+ * which also reports the hash.
+ */
+async function fetchAndHash(
+  url: string,
+  proxyBase: string,
+): Promise<FetchedBlob> {
+  let res: Response | undefined;
+  try {
+    res = await fetch(url, { credentials: "omit" });
+  } catch {
+    res = undefined;
+  }
+  if (res) {
+    if (!res.ok) throw new Error(`${hostOf(url)} returned ${httpStatus(res)}`);
+    const length = Number(res.headers.get("Content-Length"));
+    if (!(length > MAX_BROWSER_HASH_BYTES)) {
+      const data = await res.arrayBuffer();
+      const type = res.headers.get("Content-Type") ?? "";
+      return {
+        sha256: await sha256Hex(data),
+        size: data.byteLength,
+        type: type || undefined,
+        blob: new Blob([data], { type }),
+      };
+    }
+    void res.body?.cancel();
+  }
+  return mirrorWithoutHash(url, proxyBase, !res);
+}
+
+async function mirrorWithoutHash(
+  url: string,
+  proxyBase: string,
+  blocked: boolean,
+): Promise<FetchedBlob> {
+  const host = hostOf(url);
+  const why = blocked
+    ? `${host} blocked the browser (network or CORS)`
+    : `the file from ${host} is too large to check in the browser`;
+  let res: Response;
+  try {
+    res = await fetch(new URL("/mirror", proxyBase), {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url }),
+      credentials: "omit",
+    });
+  } catch {
+    throw new Error(`${why}, and the Blossom cache couldn't be reached`);
+  }
+  if (!res.ok) {
+    throw new Error(
+      `${why}, and the Blossom cache can't mirror it: ${httpStatus(res)}`,
+    );
+  }
+  const descriptor = (await res.json().catch(() => undefined)) as
+    { sha256?: unknown; size?: unknown; type?: unknown } | undefined;
+  if (typeof descriptor?.sha256 !== "string" || !HEX64.test(descriptor.sha256))
+    throw new Error(`${why}, and the Blossom cache's mirror gave no hash`);
+  return {
+    sha256: descriptor.sha256.toLowerCase(),
+    size: typeof descriptor.size === "number" ? descriptor.size : undefined,
+    type: typeof descriptor.type === "string" ? descriptor.type : undefined,
+  };
+}
+
+function now(): number {
+  return Math.floor(Date.now() / 1000);
+}
+
+/**
+ * Trust the bytes a URL serves: pin their hash, cache them, and serve them to
+ * the next attempt to load the URL. Reuses the bytes that failed verification
+ * when the browser still has them. Returns the URL to show them from.
+ */
+export async function acceptPinOffer(
+  offer: PinOffer,
+  trust: BlobPinTrust = "accepted",
+): Promise<string> {
+  const kept = unverifiedBytes.get(offer.url);
+  const fetched: FetchedBlob =
+    kept && offer.actual
+      ? {
+          sha256: offer.actual,
+          size: kept.size,
+          type: kept.type || undefined,
+          blob: kept,
+        }
+      : await fetchAndHash(offer.url, offer.proxyBase);
+  if (looksLikeErrorPage(fetched.type)) {
+    throw new Error(`${hostOf(offer.url)} served a web page, not the file`);
+  }
+
+  const pin = await saveBlobPin({
+    url: offer.url,
+    sha256: fetched.sha256,
+    trust,
+    declared: offer.declared,
+    type: fetched.type,
+    size: fetched.size,
+    created: now(),
+    verified: now(),
+  });
+  if (!pin) throw new Error(`Couldn't pin ${offer.url}`);
+  unverifiedBytes.delete(offer.url);
+
+  // Shown from memory when the browser has the bytes; otherwise the cache
+  // mirrored them, so it can serve them by hash
+  const url = fetched.blob
+    ? URL.createObjectURL(fetched.blob)
+    : cacheUrl(offer.proxyBase, fetched.sha256);
+  if (fetched.blob) {
+    void uploadToCache(offer.proxyBase, fetched.sha256, fetched.blob);
+  }
+  recovered.set(offer.url, Promise.resolve(url));
+  return url;
+}
+
+/** Load an element's src again, e.g. after its URL was pinned */
+export function retryMedia(el: HTMLImageElement | HTMLMediaElement): void {
+  givenUp.delete(el);
+  failureReasons.delete(el);
+  setStatus(el, "loading");
+  // Components that re-create the element on retry already load it afresh
+  if (!el.isConnected) return;
+  const src = el.getAttribute("src");
+  if (!src) return;
+  if (el instanceof HTMLMediaElement) el.load();
+  // Setting src, even to the same value, makes an <img> fetch it again
+  else el.setAttribute("src", src);
+}
+
+/** Normalized URL → Blossom cache, for media without a hash to pin once it loads */
+const pinCandidates = new Map<string, string>();
+/** URLs already pinned, being pinned, or that failed this session */
+const pinAttempted = new Set<string>();
+const pinQueue: (() => Promise<void>)[] = [];
+const PIN_CONCURRENCY = 2;
+let pinsRunning = 0;
+
+/**
+ * Pin a URL without a hash the first time it loads, so later views are served
+ * from the cache and changes to it are noticed
+ */
+export function registerPinCandidate(url: string, proxyBase: string): void {
+  const key = normalizePinUrl(url);
+  if (key) pinCandidates.set(key, proxyBase);
+}
+
+function runPinQueue(): void {
+  while (pinsRunning < PIN_CONCURRENCY && pinQueue.length) {
+    const job = pinQueue.shift()!;
+    pinsRunning++;
+    job().finally(() => {
+      pinsRunning--;
+      runPinQueue();
+    });
+  }
+}
+
+async function autoPin(url: string, proxyBase: string): Promise<void> {
+  try {
+    const fetched = await fetchAndHash(url, proxyBase);
+    if (looksLikeErrorPage(fetched.type)) return;
+    if (fetched.blob) {
+      await uploadToCache(proxyBase, fetched.sha256, fetched.blob);
+    }
+    // The user may have accepted other bytes for it meanwhile
+    if (getBlobPin(url)) return;
+    await saveBlobPin({
+      url,
+      sha256: fetched.sha256,
+      trust: "auto",
+      type: fetched.type,
+      size: fetched.size,
+      created: now(),
+      verified: now(),
+    });
+  } catch (error) {
+    console.debug(`Could not pin ${url}`, error);
+  }
+}
+
+/** An image loaded or a video started playing: pin it if it has no hash */
+function onMediaLoaded(event: Event): void {
+  const el = event.target;
+  if (!(el instanceof HTMLImageElement || el instanceof HTMLMediaElement)) {
+    return;
+  }
+  if (event.type !== "play") setStatus(el, "loaded");
+  // Videos are pinned when played, not when their metadata loads
+  if (event.type === "loadedmetadata") return;
+  const key = normalizePinUrl(el.currentSrc || el.getAttribute("src") || "");
+  if (!key || pinAttempted.has(key)) return;
+  const proxyBase = pinCandidates.get(key);
+  if (!proxyBase || getBlobPin(key)) return;
+  pinAttempted.add(key);
+  pinQueue.push(() => autoPin(key, proxyBase));
+  runPinQueue();
+}
+
 let installed = false;
 
 /** Listen for failed proxied media loads anywhere in the document */
 export function installBlobRecovery(): void {
   if (installed) return;
   installed = true;
-  // error doesn't bubble, so catch it on the way down
+  // error, load and play don't bubble, so catch them on the way down
   document.addEventListener("error", onMediaError, true);
+  document.addEventListener("load", onMediaLoaded, true);
+  document.addEventListener("loadedmetadata", onMediaLoaded, true);
+  document.addEventListener("play", onMediaLoaded, true);
 }

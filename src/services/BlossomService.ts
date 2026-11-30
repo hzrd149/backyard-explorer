@@ -1,6 +1,7 @@
 import mime from "mime";
-import { registerProxiedSource } from "./BlobRecovery";
-import { getBlossomProxyUrl } from "./ConfigService";
+import { getBlobPin } from "./BlobPins";
+import { registerPinCandidate, registerProxiedSource } from "./BlobRecovery";
+import { getBlossomProxyUrl, isAutoPinEnabled } from "./ConfigService";
 
 interface ParsedBud01Url {
   hash: string;
@@ -147,7 +148,9 @@ function transformBud01Url(
     declaredSha256 && /^[0-9a-f]{64}$/i.test(declaredSha256)
       ? declaredSha256.toLowerCase()
       : undefined;
-  const hash = declared ?? parsed.hash;
+  // A pin means the user trusted bytes that don't match the declared hash
+  const pin = getBlobPin(url);
+  const hash = pin?.sha256 ?? declared ?? parsed.hash;
 
   try {
     const extension = parsed.ext ? `.${parsed.ext}` : "";
@@ -170,7 +173,9 @@ function transformBud01Url(
     // the blob under a path Blossom servers don't use
     registerProxiedSource(proxied, {
       sha256: hash,
-      acceptedHashes: [hash, parsed.hash],
+      acceptedHashes: [...new Set([declared ?? parsed.hash, parsed.hash])],
+      declared: declared ?? parsed.hash,
+      pinned: !!pin,
       source: url,
       proxyBase,
       ext: parsed.ext,
@@ -179,6 +184,57 @@ function transformBud01Url(
   } catch {
     return null;
   }
+}
+
+/**
+ * Serve a URL without a hash in its path from the cache, by its declared
+ * imeta / NIP-94 hash or by its pin. Without either it stays as is, and is
+ * pinned once it loads if automatic pinning is on.
+ */
+function transformPlainUrl(
+  url: string,
+  pubkey?: string,
+  declaredSha256?: string,
+  type?: string,
+): string | null {
+  const proxyBase = getBlossomProxyUrl();
+  if (!proxyBase) return null;
+
+  let urlObj: URL;
+  try {
+    urlObj = new URL(url);
+  } catch {
+    return null;
+  }
+  if (urlObj.protocol !== "http:" && urlObj.protocol !== "https:") return null;
+
+  const declared =
+    declaredSha256 && /^[0-9a-f]{64}$/i.test(declaredSha256)
+      ? declaredSha256.toLowerCase()
+      : undefined;
+  const pin = getBlobPin(url);
+  const hash = pin?.sha256 ?? declared;
+  if (!hash) {
+    if (isAutoPinEnabled()) registerPinCandidate(url, proxyBase);
+    return null;
+  }
+
+  const ext = getFileExtension(url, type ?? pin?.type);
+  const proxyUrl = new URL(`/${hash}${ext ? `.${ext}` : ""}`, proxyBase);
+  proxyUrl.searchParams.append("sx", urlObj.hostname);
+  if (pubkey) proxyUrl.searchParams.append("as", pubkey);
+
+  const proxied = proxyUrl.toString();
+  registerProxiedSource(proxied, {
+    sha256: hash,
+    acceptedHashes: declared ? [declared] : [],
+    declared,
+    pinned: !!pin,
+    source: url,
+    proxyBase,
+    ext,
+  });
+  return proxied;
 }
 
 /**
@@ -268,6 +324,13 @@ export function transformBlossomUrl(
     return transformBud01Url(url, metadata?.pubkey, metadata?.sha256);
   }
 
-  // Not a Blossom URL, return original
-  return url;
+  // No hash in the URL: use its declared hash or pin, if it has either
+  return (
+    transformPlainUrl(
+      url,
+      metadata?.pubkey,
+      metadata?.sha256,
+      metadata?.type,
+    ) ?? url
+  );
 }

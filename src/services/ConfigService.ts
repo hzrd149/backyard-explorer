@@ -27,6 +27,13 @@ export type LookupProviderId =
 
 export type Config = Partial<NostrDBConfig> & {
   blossomProxy?: string;
+  /** Pin and cache media without a hash the first time it loads (default on) */
+  autoPinMedia?: boolean;
+  /**
+   * Pin media whose hash doesn't match without asking, when its server
+   * answered successfully (default on)
+   */
+  autoTrustMedia?: boolean;
   /** Ordered array of lookup providers to try (in order) */
   lookupProviders?: LookupProviderId[];
   /** Primal lookup provider settings */
@@ -99,6 +106,8 @@ export function saveConfig(config: Config): void {
     if (config.relatr) serializable.relatr = config.relatr;
     if (config.openRanking) serializable.openRanking = config.openRanking;
     if (config.blossomProxy) serializable.blossomProxy = config.blossomProxy;
+    if (config.autoPinMedia === false) serializable.autoPinMedia = false;
+    if (config.autoTrustMedia === false) serializable.autoTrustMedia = false;
 
     localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(serializable));
   } catch (error) {
@@ -153,6 +162,16 @@ export function resetConfig(): void {
 export function getBlossomProxyUrl(): string | undefined {
   const config = getConfig();
   return config.blossomProxy || detectedBlossomProxy;
+}
+
+/** Whether media without a hash is pinned to its hash when it first loads */
+export function isAutoPinEnabled(): boolean {
+  return getConfig().autoPinMedia !== false;
+}
+
+/** Whether media that doesn't match its hash is pinned without asking */
+export function isAutoTrustEnabled(): boolean {
+  return getConfig().autoTrustMedia !== false;
 }
 
 /** Detect the conventional local Blossom server unless the user configured one. */

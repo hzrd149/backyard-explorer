@@ -24,7 +24,9 @@ export default function LazyImage(props: LazyImageProps) {
   );
 
   const [useFallback, setUseFallback] = createSignal(false);
-  const { failure, fail, reset } = createMediaFailure();
+  const { failure, fail, reset } = createMediaFailure(() =>
+    setState("loading"),
+  );
   const src = () =>
     useFallback() && props.fallbackSrc ? props.fallbackSrc : props.src;
 
