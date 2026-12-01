@@ -2,11 +2,8 @@ import { createSignal, For, Show } from "solid-js";
 import type { SetStoreFunction } from "solid-js/store";
 import type { SettingsDraft } from "./SettingsDraft";
 import { Field, SettingsGroup, ToggleField } from "./SettingsFields";
-import { ServerInput, ServerListInput } from "./ServerInputs";
-import {
-  defaultSyncDestination,
-  type SyncSettingsDraft,
-} from "./SyncSettingsDraft";
+import { ServerListInput } from "./ServerInputs";
+import type { SyncSettingsDraft } from "./SyncSettingsDraft";
 
 const AUTO_SYNC_CHOICES: [string, string][] = [
   ["", "Off"],
@@ -101,20 +98,6 @@ export default function SyncSettings(props: {
       </SettingsGroup>
 
       <SettingsGroup
-        title="Destination relay"
-        description="Synced events are published here. The first local relay is used unless you choose another."
-      >
-        <ServerInput
-          kind="relay"
-          value={sync().destination}
-          onChange={(url) => set("destination", url)}
-          defaultValue={defaultSyncDestination(props.draft.localRelays)}
-          placeholder="ws://localhost:4869"
-          label="Destination relay URL"
-        />
-      </SettingsGroup>
-
-      <SettingsGroup
         title="Extra relays"
         description="Always searched for every author, on top of the relays they publish to."
       >
@@ -152,7 +135,7 @@ export default function SyncSettings(props: {
         <Field
           label="Kinds to skip"
           optional
-          hint="Fetched but never copied to the destination."
+          hint="Fetched but never copied to your local relays."
         >
           <input
             class="input w-full"

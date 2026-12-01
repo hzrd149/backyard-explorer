@@ -9,8 +9,10 @@ import type { NostrEvent } from "applesauce-core/helpers/event";
 import { describe, expect, it } from "vitest";
 import {
   defaultSyncConfig,
+  normalizeRelay,
   parseSyncConfig,
   parseSyncState,
+  syncDestinations,
 } from "../src/services/SyncConfig";
 import {
   composeListLabel,
@@ -55,16 +57,16 @@ function event(partial: Partial<NostrEvent>): NostrEvent {
 describe("sync config", () => {
   it("default config is valid", () => {
     const config = parseSyncConfig(defaultSyncConfig());
-    expect(config.destination).toBe("ws://localhost:4869");
     expect(config.kinds).toEqual({ include: null, exclude: [] });
     expect(config.autoSyncMinutes).toBe(null);
     expect(config.relayAuth).toBe(false);
   });
 
-  it("accepts a CLI nostr-sync.json, ignoring its file paths", () => {
+  it("accepts a CLI nostr-sync.json, ignoring its destination and file paths", () => {
     const { autoSyncMinutes: _a, relayAuth: _r, ...base } = defaultSyncConfig();
     const cli = {
       ...base,
+      destination: "wss://elsewhere.example",
       stateFile: "nostr-sync.state.json",
       pinsFile: "media-pins.csv",
       sources: [{ type: "pubkey", pubkey: AUTHOR }],
@@ -74,6 +76,7 @@ describe("sync config", () => {
     expect(config.autoSyncMinutes).toBe(null);
     expect(config.relayAuth).toBe(false);
     expect("stateFile" in config).toBe(false);
+    expect("destination" in config).toBe(false);
   });
 
   it("normalizes sources and rejects duplicate keys", () => {
@@ -88,31 +91,35 @@ describe("sync config", () => {
   });
 
   it("normalizes relay URLs after strict WebSocket validation", () => {
-    expect(
-      defaultSyncConfig("wss://relay.example:443//archive/").destination,
-    ).toBe("wss://relay.example/archive");
-    expect(() => defaultSyncConfig("ftp://relay.example")).toThrow(
+    const relay = (url: string) => normalizeRelay(url, "relay");
+    expect(relay("wss://relay.example:443//archive/")).toBe(
+      "wss://relay.example/archive",
+    );
+    expect(() => relay("ftp://relay.example")).toThrow(
       "must use ws:// or wss://",
     );
-    expect(() => defaultSyncConfig("not a url")).toThrow("is not a valid URL");
+    expect(() => relay("not a url")).toThrow("is not a valid URL");
+  });
+
+  it("copies to every valid local relay, once each", () => {
+    expect(
+      syncDestinations([
+        "ws://localhost:4869/",
+        "ws://localhost:4869",
+        "not a url",
+        "wss://archive.example",
+      ]),
+    ).toEqual(["ws://localhost:4869", "wss://archive.example"]);
+    expect(syncDestinations([])).toEqual([]);
   });
 
   it("infers a missing protocol and maps http to ws", () => {
-    expect(defaultSyncConfig("relay.ditto.pub").destination).toBe(
-      "wss://relay.ditto.pub",
-    );
-    expect(defaultSyncConfig("  RELAY.Example  ").destination).toBe(
-      "wss://relay.example",
-    );
-    expect(defaultSyncConfig("localhost:4869").destination).toBe(
-      "wss://localhost:4869",
-    );
-    expect(defaultSyncConfig("https://relay.example").destination).toBe(
-      "wss://relay.example",
-    );
-    expect(defaultSyncConfig("http://localhost:8080").destination).toBe(
-      "ws://localhost:8080",
-    );
+    const relay = (url: string) => normalizeRelay(url, "relay");
+    expect(relay("relay.ditto.pub")).toBe("wss://relay.ditto.pub");
+    expect(relay("  RELAY.Example  ")).toBe("wss://relay.example");
+    expect(relay("localhost:4869")).toBe("wss://localhost:4869");
+    expect(relay("https://relay.example")).toBe("wss://relay.example");
+    expect(relay("http://localhost:8080")).toBe("ws://localhost:8080");
 
     const config = defaultSyncConfig();
     config.extraRelays = [

@@ -6,7 +6,6 @@ import {
 } from "../../services/ConfigService";
 import type { SyncAppConfig } from "../../services/SyncTypes";
 import {
-  defaultSyncDestination,
   syncDraftFromConfig,
   type SyncSettingsDraft,
 } from "./SyncSettingsDraft";
@@ -86,10 +85,7 @@ export function draftFromConfig(
     relatrPubkey: config.relatr?.pubkey || "",
     relatrRelays: [...(config.relatr?.relays ?? [])],
     openRankingProvider: config.openRanking?.provider || "",
-    sync: syncDraftFromConfig(
-      syncConfig,
-      defaultSyncDestination(config.localRelays ?? []),
-    ),
+    sync: syncDraftFromConfig(syncConfig),
   };
 }
 

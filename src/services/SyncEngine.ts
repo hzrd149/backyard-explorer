@@ -38,6 +38,7 @@ import type {
   AuthorSyncResult,
   ListSource,
   SyncAppConfig,
+  SyncRunConfig,
   SyncState,
   SyncTarget,
   SyncTuning,
@@ -57,7 +58,7 @@ export type SyncProgress =
       type: "batch";
       index: number;
       phase: "discovering" | "inventory" | "syncing" | "done";
-      /** Destination events already present, once the inventory is loaded */
+      /** Events already on the local relays, once the inventory is loaded */
       existing?: number;
       /** Source relays planned for the batch */
       relays?: number;
@@ -79,7 +80,7 @@ export interface SyncOptions {
   authorConcurrency?: number;
   /** Stops the run: unstarted batches are skipped, running ones wind down */
   signal?: AbortSignal;
-  /** Mirrors media from destination inventory and published events */
+  /** Mirrors media from local relay inventory and published events */
   media?: MediaSink;
   onProgress?: (progress: SyncProgress) => void;
   /** Called with the updated state after each batch, to persist cursors */
@@ -327,7 +328,7 @@ interface Discovery {
  * the shared store so later lookups reuse it
  */
 async function discoverOutboxes(
-  config: SyncAppConfig,
+  config: SyncRunConfig,
   pubkeys: string[],
   signal?: AbortSignal,
 ): Promise<Discovery> {
@@ -337,9 +338,9 @@ async function discoverOutboxes(
     return { outboxes };
   }
 
-  // The destination is a local archive and often already holds the relay lists
+  // The local relays often already hold the relay lists
   const relays = relaySet(
-    [config.destination],
+    config.destinations,
     config.lookupRelays,
     config.extraRelays,
   );
@@ -431,8 +432,59 @@ function describeTask(task: RelayTask, status: SyncLoaderStatus): string {
   return `${task.relay}: ${outcome} via ${method} for ${task.authors.length} authors`;
 }
 
+/** What the local relays already hold for a batch */
+export interface Inventory {
+  /** Every event any local relay holds, once each */
+  all: NostrEvent[];
+  /** Events every local relay holds */
+  everywhere: NostrEvent[];
+  /** The local relays that don't have an event, in the order given */
+  missing(relays: string[], id: string): string[];
+}
+
+/** Combines each local relay's events, in the same order as the relays */
+export function planInventory(perRelay: NostrEvent[][]): Inventory {
+  const held = perRelay.map((events) => new Set(events.map((e) => e.id)));
+  const all = new Map<string, NostrEvent>();
+  for (const events of perRelay)
+    for (const event of events) all.set(event.id, event);
+  return {
+    all: [...all.values()],
+    everywhere: [...all.values()].filter((event) =>
+      held.every((ids) => ids.has(event.id)),
+    ),
+    missing: (relays, id) => relays.filter((_, i) => !held[i]?.has(id)),
+  };
+}
+
+/** Loads the events one local relay already holds for a batch filter */
+async function loadInventory(
+  relay: string,
+  filter: Filter,
+  config: SyncRunConfig,
+  signal?: AbortSignal,
+): Promise<NostrEvent[]> {
+  const store = archiveStore();
+  try {
+    const { events, status } = await runLoader(
+      syncPool,
+      store,
+      [relay],
+      filter,
+      config,
+      signal,
+    );
+    const errors = relayErrors(status);
+    if (errors.length > 0)
+      throw new Error(`Local relay inventory failed: ${errors.join("; ")}`);
+    return events;
+  } finally {
+    store.dispose();
+  }
+}
+
 async function syncBatch(
-  config: SyncAppConfig,
+  config: SyncRunConfig,
   state: SyncState,
   batch: SyncBatch,
   index: number,
@@ -485,32 +537,27 @@ async function syncBatch(
         relays: tasks.length,
       });
       const filter = buildFilter(config, [...covered], batch.since);
-      const local = await runLoader(
-        syncPool,
-        store,
-        [config.destination],
-        filter,
-        config,
-        signal,
+      const inventory = planInventory(
+        await Promise.all(
+          config.destinations.map((relay) =>
+            loadInventory(relay, filter, config, signal),
+          ),
+        ),
       );
-      const localErrors = relayErrors(local.status);
-      if (localErrors.length > 0)
-        throw new Error(
-          `Destination inventory failed: ${localErrors.join("; ")}`,
-        );
-      // Every destination event is in the store now, so NIP-77 relays only
-      // send the events it is missing
-      const seen = new Set(local.events.map((event) => event.id));
-      for (const event of local.events) media?.enqueue(event);
+      // Events every local relay has are in the store, so NIP-77 relays only
+      // send the events at least one of them is missing
+      for (const event of inventory.everywhere) store.add(event);
+      const seen = new Set(inventory.everywhere.map((event) => event.id));
+      for (const event of inventory.all) media?.enqueue(event);
       log(
-        `Loaded ${local.events.length} destination events; syncing ${covered.size} authors from ` +
+        `Loaded ${inventory.all.length} local relay events; syncing ${covered.size} authors from ` +
           `${tasks.length} relays...`,
       );
       report({
         type: "batch",
         index,
         phase: "syncing",
-        existing: local.events.length,
+        existing: inventory.all.length,
         relays: tasks.length,
       });
 
@@ -556,14 +603,34 @@ async function syncBatch(
             seen.add(event.id);
             const author = progress.get(event.pubkey)!;
             try {
-              const response = await syncPool
-                .relay(config.destination)
-                .publish(event, {
-                  timeout: config.sync.timeoutMs,
-                  ...relayAuthOptions(config),
-                });
-              if (!response.ok)
-                throw new Error(response.message || "relay rejected event");
+              const failures: string[] = [];
+              await Promise.all(
+                inventory
+                  .missing(config.destinations, event.id)
+                  .map(async (relay) => {
+                    try {
+                      const response = await syncPool
+                        .relay(relay)
+                        .publish(event, {
+                          timeout: config.sync.timeoutMs,
+                          ...relayAuthOptions(config),
+                        });
+                      if (!response.ok)
+                        throw new Error(
+                          response.message || "relay rejected event",
+                        );
+                    } catch (error) {
+                      failures.push(
+                        config.destinations.length > 1
+                          ? `${relay}: ${message(error)}`
+                          : message(error),
+                      );
+                    }
+                  }),
+              );
+              // An event counts once every local relay has it, so a relay
+              // that refused it is retried next time
+              if (failures.length) throw new Error(failures.join("; "));
               media?.enqueue(event);
               author.imported.push(event.created_at);
               report({ type: "published", pubkey: event.pubkey, ok: true });
@@ -656,11 +723,11 @@ async function mapConcurrent<T, R>(
 
 /**
  * Mirrors every tracked author, or just `requested` pubkeys, into the
- * destination. Requested pubkeys that no source tracks get a one-off full
+ * local relays. Requested pubkeys that no source tracks get a one-off full
  * sync and their cursors are never stored. `state` is updated in place.
  */
 export async function syncAuthors(
-  config: SyncAppConfig,
+  config: SyncRunConfig,
   state: SyncState,
   requested: string[],
   options: SyncOptions = {},
@@ -678,6 +745,8 @@ export async function syncAuthors(
     requested.length > 0
       ? [...new Set(requested)].map((pubkey) => known.get(pubkey) ?? { pubkey })
       : configured;
+  if (config.destinations.length === 0)
+    throw new Error("No local relays to copy events to; add one in settings");
   if (authors.length === 0) {
     // Distinguish an empty config from sources that resolved to nothing
     throw new Error(

@@ -1,19 +1,8 @@
-import { DEFAULT_LOCAL_RELAYS } from "../../services/ConfigService";
-import { normalizeRelay, parseSyncConfig } from "../../services/SyncConfig";
+import { parseSyncConfig } from "../../services/SyncConfig";
 import type { SyncAppConfig } from "../../services/SyncTypes";
-
-/**
- * The relay synced events go to when none is chosen: the first local relay,
- * or the app's default local relay while none is set
- */
-export function defaultSyncDestination(localRelays: string[]): string {
-  return localRelays[0] ?? DEFAULT_LOCAL_RELAYS[0];
-}
 
 /** The sync options as edited in settings, with numbers and lists as text */
 export interface SyncSettingsDraft {
-  /** "" while the default, the first local relay, is used */
-  destination: string;
   lookupRelays: string[];
   extraRelays: string[];
   includeKinds: string;
@@ -31,23 +20,8 @@ export interface SyncSettingsDraft {
   maxRelaysPerUser: string;
 }
 
-/** Whether two relay URLs are the same relay */
-function sameRelay(a: string, b: string): boolean {
-  try {
-    return normalizeRelay(a, "relay") === normalizeRelay(b, "relay");
-  } catch {
-    return false;
-  }
-}
-
-export function syncDraftFromConfig(
-  config: SyncAppConfig,
-  defaultDestination: string,
-): SyncSettingsDraft {
+export function syncDraftFromConfig(config: SyncAppConfig): SyncSettingsDraft {
   return {
-    destination: sameRelay(config.destination, defaultDestination)
-      ? ""
-      : config.destination,
     lookupRelays: [...config.lookupRelays],
     extraRelays: [...config.extraRelays],
     includeKinds: config.kinds.include?.join(", ") ?? "",
@@ -93,12 +67,10 @@ const optional = (text: string, name: string) =>
 export function syncConfigFromDraft(
   draft: SyncSettingsDraft,
   current: SyncAppConfig,
-  defaultDestination: string,
 ): SyncAppConfig {
   const include = kinds(draft.includeKinds, "Kinds to sync");
   return parseSyncConfig({
     ...current,
-    destination: draft.destination || defaultDestination,
     lookupRelays: draft.lookupRelays,
     extraRelays: draft.extraRelays,
     kinds: {

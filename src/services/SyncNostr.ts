@@ -22,7 +22,7 @@ import {
   of,
   timeout,
 } from "rxjs";
-import type { SyncAppConfig } from "./SyncTypes";
+import type { SyncAppConfig, SyncRunConfig } from "./SyncTypes";
 
 /**
  * The relay pool and event store the sync dashboard resolves profiles, lists
@@ -36,24 +36,24 @@ export const syncPool = new RelayPool();
 
 const lookupRelays$ = new BehaviorSubject<string[]>([]);
 const extraRelays$ = new BehaviorSubject<string[]>([]);
-let cacheRelay: string | undefined;
+let cacheRelays: string[] = [];
 let timeoutMs = 30_000;
 
 // Anything that asks the store for an event it doesn't have batches a request,
-// follows relay hints, checks the destination, then the lookup relays
+// follows relay hints, checks the local relays, then the lookup relays
 createEventLoaderForStore(syncEventStore, syncPool, {
-  // The destination is a local archive relay, which makes it a good first stop
+  // The local relays are archives, which makes them a good first stop
   cacheRequest: (filters: Filter[]) =>
-    cacheRelay ? syncPool.relay(cacheRelay).request(filters) : EMPTY,
+    cacheRelays.length ? syncPool.request(cacheRelays, filters) : EMPTY,
   lookupRelays: lookupRelays$,
   extraRelays: extraRelays$,
 });
 
 /** Points the store's loader at the relays of the current config */
-export function configureSyncNostr(config: SyncAppConfig): void {
+export function configureSyncNostr(config: SyncRunConfig): void {
   lookupRelays$.next(config.lookupRelays);
   extraRelays$.next(config.extraRelays);
-  cacheRelay = config.destination;
+  cacheRelays = config.destinations;
   timeoutMs = config.sync.timeoutMs;
 }
 

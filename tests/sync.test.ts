@@ -7,6 +7,7 @@ import { defaultSyncConfig } from "../src/services/SyncConfig";
 import {
   advanceCursor,
   incompleteBoundary,
+  planInventory,
   planBatches,
   planRelayTasks,
   runLoader,
@@ -290,5 +291,34 @@ describe("incompleteBoundary", () => {
 
   it("holds the cursor at the boundary like a failed publication", () => {
     expect(advanceCursor(100, [120, 400], [200])).toBe(200);
+  });
+});
+
+describe("planInventory", () => {
+  it("publishes only to the local relays missing an event", () => {
+    const a = event({ id: "a".repeat(64) });
+    const b = event({ id: "b".repeat(64) });
+    const c = event({ id: "c".repeat(64) });
+    const relays = ["ws://one", "ws://two"];
+    const inventory = planInventory([
+      [a, b],
+      [b, c],
+    ]);
+
+    expect(inventory.all.map((e) => e.id).sort()).toEqual(
+      [a.id, b.id, c.id].sort(),
+    );
+    // Only events every relay has are left out of the source sync
+    expect(inventory.everywhere.map((e) => e.id)).toEqual([b.id]);
+    expect(inventory.missing(relays, a.id)).toEqual(["ws://two"]);
+    expect(inventory.missing(relays, b.id)).toEqual([]);
+    expect(inventory.missing(relays, "d".repeat(64))).toEqual(relays);
+  });
+
+  it("matches the single relay case", () => {
+    const a = event();
+    const inventory = planInventory([[a]]);
+    expect(inventory.everywhere).toEqual([a]);
+    expect(inventory.missing(["ws://one"], a.id)).toEqual([]);
   });
 });

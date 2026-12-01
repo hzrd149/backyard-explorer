@@ -35,7 +35,7 @@ export interface SyncTuning {
   authorConcurrency: number;
   /** Source relays synced at once within a batch */
   relayConcurrency: number;
-  /** Destination publications in flight per batch */
+  /** Local relay publications in flight per batch */
   publishConcurrency: number;
   /** Relay progress and publication timeout */
   timeoutMs: number;
@@ -49,10 +49,12 @@ export interface SyncTuning {
   maxRelaysPerUser: number | null;
 }
 
+/**
+ * Sync options as stored. Synced events always go to the app's local relays,
+ * so unlike the CLI's config there is no destination.
+ */
 export interface SyncAppConfig {
   version: 1;
-  /** Relay that receives synchronized events */
-  destination: string;
   /** Relays used to discover kind-10002 NIP-65 relay lists, profiles and lists */
   lookupRelays: string[];
   /** Source relays always queried in addition to discovered outboxes */
@@ -69,6 +71,11 @@ export interface SyncAppConfig {
   autoSyncMinutes: number | null;
   /** Answer NIP-42 AUTH challenges with the window.nostr signer */
   relayAuth: boolean;
+}
+
+/** The options a sync runs with, plus the local relays it copies events to */
+export interface SyncRunConfig extends SyncAppConfig {
+  destinations: string[];
 }
 
 export interface SyncState {

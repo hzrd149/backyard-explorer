@@ -1,6 +1,7 @@
 import type { SyncRelayStatus } from "applesauce-loaders/loaders";
 import { createStore, produce, reconcile, unwrap } from "solid-js/store";
 import {
+  DEFAULT_LOCAL_RELAYS,
   detectLocalBlossomProxy,
   getConfig,
   isAutoPinEnabled,
@@ -9,6 +10,7 @@ import { type MediaCacheStats, SyncMediaCache } from "./SyncMediaCache";
 import {
   loadSyncConfig,
   loadSyncState,
+  syncDestinations,
   parseSyncConfig,
   parseSyncState,
   saveSyncConfig,
@@ -42,6 +44,7 @@ import type {
   AuthorSyncStatus,
   SourceConfig,
   SyncAppConfig,
+  SyncRunConfig,
   SyncState,
 } from "./SyncTypes";
 
@@ -149,12 +152,18 @@ function loadLastRun(): LastRunSummary | null {
   }
 }
 
-function defaultDestination(): string | undefined {
-  return getConfig().localRelays?.[0];
+/** The sync options plus the app's local relays, which synced events go to */
+function runConfig(config: SyncAppConfig): SyncRunConfig {
+  return {
+    ...config,
+    destinations: syncDestinations(
+      getConfig().localRelays ?? DEFAULT_LOCAL_RELAYS,
+    ),
+  };
 }
 
 const [store, setStore] = createStore<SyncStore>({
-  config: loadSyncConfig(defaultDestination()),
+  config: loadSyncConfig(),
   state: loadSyncState(),
   run: null,
   lastRun: loadLastRun(),
@@ -163,7 +172,7 @@ const [store, setStore] = createStore<SyncStore>({
   nextAutoSync: null,
   busyElsewhere: false,
 });
-configureSyncNostr(store.config);
+configureSyncNostr(runConfig(store.config));
 
 /** The reactive sync dashboard state */
 export const syncStore = store;
@@ -188,7 +197,7 @@ function message(error: unknown): string {
 function setConfig(config: SyncAppConfig): void {
   const saved = saveSyncConfig(config);
   setStore("config", reconcile(saved));
-  configureSyncNostr(saved);
+  configureSyncNostr(runConfig(saved));
   scheduleAutoSync();
 }
 
@@ -262,7 +271,7 @@ export function stopSync(): void {
 }
 
 async function runSync(options: StartOptions): Promise<void> {
-  const config = structuredClone(unwrap(store.config));
+  const config = runConfig(structuredClone(unwrap(store.config)));
   const state = structuredClone(unwrap(store.state));
   const tracked = new Set(
     config.sources.flatMap((source) =>
@@ -650,6 +659,8 @@ function download(name: string, text: string, type: string): void {
 export function exportSyncConfig(): void {
   const config = {
     ...unwrap(store.config),
+    // The CLI copies to one relay; give it the first local relay
+    destination: runConfig(store.config).destinations[0],
     stateFile: "nostr-sync.state.json",
     pinsFile: "media-pins.csv",
   };

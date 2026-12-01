@@ -23,10 +23,7 @@ import RelaySettings from "./RelaySettings";
 import MediaSettings from "./MediaSettings";
 import LookupSettings from "./LookupSettings";
 import SyncSettings from "./SyncSettings";
-import {
-  defaultSyncDestination,
-  syncConfigFromDraft,
-} from "./SyncSettingsDraft";
+import { syncConfigFromDraft } from "./SyncSettingsDraft";
 import {
   defaultSyncConfig,
   loadSyncConfig,
@@ -117,10 +114,7 @@ export default function SettingsView(props: {
 }) {
   const isWide = createIsWide();
 
-  const initial = draftFromConfig(
-    getConfig(),
-    loadSyncConfig(defaultSyncDestination(getConfig().localRelays ?? [])),
-  );
+  const initial = draftFromConfig(getConfig(), loadSyncConfig());
   const initialJson = JSON.stringify(initial);
   const [draft, setDraft] = createStore<SettingsDraft>(
     structuredClone(initial),
@@ -168,11 +162,7 @@ export default function SettingsView(props: {
     let syncConfig;
     if (JSON.stringify(values.sync) !== JSON.stringify(initial.sync)) {
       try {
-        syncConfig = syncConfigFromDraft(
-          values.sync,
-          loadSyncConfig(),
-          defaultSyncDestination(values.localRelays),
-        );
+        syncConfig = syncConfigFromDraft(values.sync, loadSyncConfig());
       } catch (error) {
         setSaveError(
           `Sync: ${error instanceof Error ? error.message : String(error)}`,
@@ -204,7 +194,7 @@ export default function SettingsView(props: {
     setSaving(true);
     sessionStorage.setItem(SAVED_FLAG, "1");
     saveSyncConfig({
-      ...defaultSyncConfig(defaultSyncDestination([])),
+      ...defaultSyncConfig(),
       sources: loadSyncConfig().sources,
     });
     resetConfig();

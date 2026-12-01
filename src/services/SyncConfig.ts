@@ -17,15 +17,11 @@ import type {
 const CONFIG_STORAGE_KEY = "sync-config";
 const STATE_STORAGE_KEY = "sync-state";
 
-export const DEFAULT_SYNC_DESTINATION = "ws://localhost:4869";
 export const DEFAULT_BATCH_SIZE = 200;
 
-export function defaultSyncConfig(
-  destination = DEFAULT_SYNC_DESTINATION,
-): SyncAppConfig {
+export function defaultSyncConfig(): SyncAppConfig {
   return {
     version: 1,
-    destination: normalizeRelay(destination, "destination"),
     lookupRelays: [
       "wss://purplepag.es",
       "wss://indexer.coracle.social",
@@ -180,8 +176,9 @@ function sourceList(value: unknown): SourceConfig[] {
 
 /**
  * Validates and normalizes a sync config. Also accepts the CLI's
- * `nostr-sync.json`: its file paths are ignored, and the dashboard-only
- * fields take their defaults.
+ * `nostr-sync.json`: its destination and file paths are ignored, since
+ * events go to the app's local relays, and the dashboard-only fields take
+ * their defaults.
  */
 export function parseSyncConfig(value: unknown): SyncAppConfig {
   const root = object(value, "config");
@@ -200,7 +197,6 @@ export function parseSyncConfig(value: unknown): SyncAppConfig {
 
   return {
     version: 1,
-    destination: normalizeRelay(root.destination, "destination"),
     lookupRelays: relayList(root.lookupRelays, "lookupRelays"),
     extraRelays: relayList(root.extraRelays, "extraRelays"),
     kinds: { include, exclude },
@@ -274,11 +270,21 @@ function readStorage<T>(
   return fallback();
 }
 
-/** The stored sync config, or the defaults with the given destination */
-export function loadSyncConfig(destination?: string): SyncAppConfig {
-  return readStorage(CONFIG_STORAGE_KEY, parseSyncConfig, () =>
-    defaultSyncConfig(destination),
-  );
+/** The stored sync config, or the defaults */
+export function loadSyncConfig(): SyncAppConfig {
+  return readStorage(CONFIG_STORAGE_KEY, parseSyncConfig, defaultSyncConfig);
+}
+
+/** The relays synced events are copied to: the app's local relays, normalized */
+export function syncDestinations(localRelays: readonly string[]): string[] {
+  const relays = localRelays.flatMap((relay, index) => {
+    try {
+      return [normalizeRelay(relay, `localRelays[${index}]`)];
+    } catch {
+      return [];
+    }
+  });
+  return [...new Set(relays)];
 }
 
 /** Validates and stores the sync config; throws when it is invalid */

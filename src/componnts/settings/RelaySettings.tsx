@@ -12,7 +12,7 @@ export default function RelaySettings(props: {
     <>
       <SettingsGroup
         title="Local relays"
-        description="The relays window.nostrdb reads from and searches. Run a relay that supports NIP-50 search to search event content. The default is used while the list is empty."
+        description="The relays window.nostrdb reads from and searches, and where sync copies events to. Run a relay that supports NIP-50 search to search event content. The default is used while the list is empty."
       >
         <ServerListInput
           kind="relay"
