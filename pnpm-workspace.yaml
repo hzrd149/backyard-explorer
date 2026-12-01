@@ -1,0 +1,12 @@
+allowBuilds:
+  esbuild: true
+minimumReleaseAgeExclude:
+  - applesauce-common@7.1.2
+  - applesauce-extra@7.4.1
+  - applesauce-loaders@7.4.0
+  - applesauce-relay@7.2.0
+  - applesauce-signers@7.3.0
+  - electron-to-chromium@1.5.496
+  - enhanced-resolve@5.27.1
+overrides:
+  esbuild@>=0.27.3 <0.28.1: ^0.28.1

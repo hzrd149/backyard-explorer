@@ -14,15 +14,17 @@
     "@contextvm/mcp-sdk": "^1.30.0",
     "@contextvm/sdk": "^0.14.3",
     "@noble/hashes": "^2.4.0",
+    "applesauce-accounts": "^7.1.0",
     "applesauce-common": "^7.1.2",
     "applesauce-content": "^7.1.0",
     "applesauce-core": "^7.1.3",
     "applesauce-extra": "^7.4.1",
     "applesauce-loaders": "^7.4.0",
+    "applesauce-relay": "^7.2.0",
+    "applesauce-signers": "^7.3.0",
     "chrono-node": "^2.10.3",
     "leaflet": "^1.9.4",
     "mime": "^4.1.2",
-    "nostr-tools": "^2.26.1",
     "rxjs": "^7.8.2",
     "solid-js": "^1.9.20",
     "tailwindcss": "^4.3.5",
@@ -40,5 +42,5 @@
     "vite-plugin-solid": "^2.11.17",
     "vitest": "^5.1.2"
   },
-  "packageManager": "pnpm@9.15.6"
+  "packageManager": "pnpm@12.23.0"
 }
