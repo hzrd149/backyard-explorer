@@ -29,10 +29,10 @@ export default function LookupSettings(props: {
       title="Lookup providers"
       description="Usernames in searches like by:alice and p:alice are resolved by trying each enabled provider from top to bottom."
     >
-      <ol class="space-y-3">
+      <ol class="divide-y divide-base-300 rounded-box border border-base-300">
         <For each={props.draft.providers}>
           {(provider, index) => (
-            <li class="rounded-box border border-base-300">
+            <li>
               <div class="flex items-center gap-2 p-2 sm:gap-3 sm:p-3">
                 <div class="flex shrink-0 flex-col">
                   <button
@@ -86,7 +86,7 @@ export default function LookupSettings(props: {
               </div>
 
               <Show when={provider.enabled && provider.id !== "local"}>
-                <div class="space-y-4 border-t border-base-300 p-3 sm:p-4">
+                <div class="space-y-4 px-3 pb-4 sm:px-4 sm:pl-[4.25rem]">
                   <ProviderFields
                     id={provider.id}
                     draft={props.draft}

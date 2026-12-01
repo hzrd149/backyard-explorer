@@ -46,23 +46,21 @@ export function ToggleField(props: {
   );
 }
 
-/** A titled card grouping related settings within a category */
+/** A titled section of related settings, divided from the next by a rule */
 export function SettingsGroup(props: {
   title: string;
   description?: JSX.Element;
   children: JSX.Element;
 }) {
   return (
-    <section class="card border border-base-300 bg-base-100">
-      <div class="card-body gap-5 p-4 sm:p-6">
-        <div class="space-y-1">
-          <h3 class="text-base font-semibold">{props.title}</h3>
-          <Show when={props.description}>
-            <p class="text-sm text-base-content/70">{props.description}</p>
-          </Show>
-        </div>
-        {props.children}
+    <section class="space-y-5 py-8 first:pt-0 last:pb-0">
+      <div class="space-y-1">
+        <h3 class="text-lg font-semibold">{props.title}</h3>
+        <Show when={props.description}>
+          <p class="text-sm text-base-content/70">{props.description}</p>
+        </Show>
       </div>
+      {props.children}
     </section>
   );
 }

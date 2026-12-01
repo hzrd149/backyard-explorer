@@ -153,7 +153,7 @@ export default function SettingsView(props: {
 
   return (
     <div
-      class="fixed inset-0 z-[60] flex flex-col bg-base-200"
+      class="fixed inset-0 z-[60] flex flex-col bg-base-100"
       role="dialog"
       aria-modal="true"
       aria-labelledby="settings-title"
@@ -287,16 +287,20 @@ export default function SettingsView(props: {
               class="flex min-h-0 min-w-0 flex-1 flex-col"
             >
               <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-                <div class="mx-auto w-full max-w-3xl space-y-6 p-4 sm:p-6 lg:p-10">
-                  <div class="hidden space-y-1 md:block">
+                {/* Left aligned, at a readable width, with flat sections */}
+                <div class="w-full max-w-3xl px-4 py-6 sm:px-8 lg:px-12 lg:py-10">
+                  {/* Narrow screens show the category name in the header */}
+                  <div class="mb-8 hidden space-y-1 border-b border-base-300 pb-6 md:block">
                     <h2 class="text-2xl font-bold">{c().label}</h2>
                     <p class="text-base-content/70">{c().description}</p>
                   </div>
-                  <Dynamic
-                    component={c().component}
-                    draft={draft}
-                    setDraft={setDraft}
-                  />
+                  <div class="divide-y divide-base-300">
+                    <Dynamic
+                      component={c().component}
+                      draft={draft}
+                      setDraft={setDraft}
+                    />
+                  </div>
                 </div>
               </div>
             </main>
