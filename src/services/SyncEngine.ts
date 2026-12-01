@@ -1,8 +1,6 @@
 import { EventStore } from "applesauce-core";
 import {
   createOutboxMap,
-  getOutboxes,
-  kinds,
   matchFilter,
   type ProfilePointer,
   relaySet,
@@ -32,7 +30,7 @@ import {
   takeUntil,
   toArray,
 } from "rxjs";
-import { relayAuthOptions, syncEventStore, syncPool } from "./SyncNostr";
+import { loadSyncOutboxes, relayAuthOptions, syncPool } from "./SyncNostr";
 import { resolveTargets } from "./SyncSources";
 import type {
   AuthorSyncResult,
@@ -318,56 +316,6 @@ export function planRelayTasks(
     );
 }
 
-interface Discovery {
-  outboxes: Map<string, string[]>;
-  error?: string;
-}
-
-/**
- * Loads every author's NIP-65 relay list in one sync per lookup relay, into
- * the shared store so later lookups reuse it
- */
-async function discoverOutboxes(
-  config: SyncRunConfig,
-  pubkeys: string[],
-  signal?: AbortSignal,
-): Promise<Discovery> {
-  const outboxes = new Map<string, string[]>();
-  if (config.lookupRelays.length === 0) {
-    for (const pubkey of pubkeys) outboxes.set(pubkey, []);
-    return { outboxes };
-  }
-
-  // The local relays often already hold the relay lists
-  const relays = relaySet(
-    config.destinations,
-    config.lookupRelays,
-    config.extraRelays,
-  );
-  let error: string | undefined;
-  try {
-    const { status } = await runLoader(
-      syncPool,
-      syncEventStore,
-      relays,
-      { kinds: [kinds.RelayList], authors: pubkeys },
-      config,
-      signal,
-    );
-    const errors = relayErrors(status);
-    const total = Object.keys(status.relays).length;
-    if (total > 0 && errors.length === total) error = errors.join("; ");
-  } catch (cause) {
-    error = message(cause);
-  }
-
-  for (const pubkey of pubkeys) {
-    const list = syncEventStore.getReplaceable(kinds.RelayList, pubkey);
-    outboxes.set(pubkey, list ? getOutboxes(list) : []);
-  }
-  return { outboxes, error: error && `Outbox discovery: ${error}` };
-}
-
 function buildFilter(
   config: SyncAppConfig,
   authors: string[],
@@ -506,7 +454,6 @@ async function syncBatch(
     for (const pubkey of pubkeys) progress.get(pubkey)!.errors.push(error);
   };
   let covered = new Set<string>();
-  let discoveryError: string | undefined;
   let planned = false;
 
   const label = `batch ${index + 1}/${total}`;
@@ -517,17 +464,12 @@ async function syncBatch(
   log(`Syncing ${label}: ${pubkeys.length} authors, ${window}`);
   report({ type: "batch", index, phase: "discovering" });
   try {
-    const discovery = await discoverOutboxes(config, pubkeys, signal);
-    discoveryError = discovery.error;
-    if (discoveryError) log(discoveryError);
-    const tasks = planRelayTasks(
-      discovery.outboxes,
-      config.extraRelays,
-      config.sync,
-    );
+    const outboxes = await loadSyncOutboxes(pubkeys, signal);
+    const listed = [...outboxes.values()].filter((relays) => relays.length);
+    log(`Found relay lists for ${listed.length} of ${pubkeys.length} authors.`);
+    const tasks = planRelayTasks(outboxes, config.extraRelays, config.sync);
     covered = new Set(tasks.flatMap((task) => task.authors));
     planned = true;
-    if (discoveryError) fail(covered, discoveryError);
 
     if (covered.size > 0 && !signal?.aborted) {
       report({
@@ -657,17 +599,17 @@ async function syncBatch(
     const { errors, imported, failed } = progress.get(pubkey)!;
     const cursor = cursorOf(pubkey);
     if (planned && !covered.has(pubkey)) {
-      if (discoveryError) {
-        return {
-          pubkey,
-          label,
-          status: "failed",
-          imported: 0,
-          cursor,
-          errors: [discoveryError],
-        };
-      }
-      return { pubkey, label, status: "skipped", imported: 0, cursor, errors };
+      return {
+        pubkey,
+        label,
+        status: "skipped",
+        imported: 0,
+        cursor,
+        errors: [
+          ...errors,
+          "No relay list (NIP-65) found, and no extra relays to search",
+        ],
+      };
     }
 
     const latest = advanceCursor(cursor, imported, failed);

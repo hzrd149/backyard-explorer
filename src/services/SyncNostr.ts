@@ -13,13 +13,17 @@ import {
   type SyncAuthContext,
 } from "applesauce-loaders/loaders";
 import { RelayPool } from "applesauce-relay";
+import { castUser } from "applesauce-common/casts";
 import {
   BehaviorSubject,
   EMPTY,
   filter,
   firstValueFrom,
+  fromEvent,
+  NEVER,
   type Observable,
   of,
+  takeUntil,
   timeout,
 } from "rxjs";
 import type { SyncAppConfig, SyncRunConfig } from "./SyncTypes";
@@ -84,12 +88,19 @@ export function relayAuthOptions(config: SyncAppConfig) {
     : { waitForAuth: false };
 }
 
-/** Waits for the first defined value, giving up after the configured timeout */
-function resolve<T>(source: Observable<T | undefined>): Promise<T | undefined> {
+/**
+ * Waits for the first defined value, giving up after the configured timeout
+ * or when the signal aborts
+ */
+function resolve<T>(
+  source: Observable<T | undefined>,
+  signal?: AbortSignal,
+): Promise<T | undefined> {
   return firstValueFrom(
     source.pipe(
       filter((value): value is T => value !== undefined),
       timeout({ first: timeoutMs, with: () => of(undefined) }),
+      takeUntil(signal ? fromEvent(signal, "abort") : NEVER),
     ),
     { defaultValue: undefined },
   );
@@ -107,4 +118,27 @@ export function loadSyncProfile(
   pubkey: string,
 ): Promise<ProfileContent | undefined> {
   return resolve(syncEventStore.profile(pubkey));
+}
+
+/**
+ * Loads each author's NIP-65 outboxes through the User cast's `outboxes$`.
+ * Relay lists the store doesn't have are fetched by its event loader, which
+ * batches them and checks the local relays, relay hints, extra relays and
+ * lookup relays in turn. Authors with no relay list by the timeout get none.
+ */
+export async function loadSyncOutboxes(
+  pubkeys: string[],
+  signal?: AbortSignal,
+): Promise<Map<string, string[]>> {
+  const entries = await Promise.all(
+    pubkeys.map(
+      async (pubkey) =>
+        [
+          pubkey,
+          (await resolve(castUser(pubkey, syncEventStore).outboxes$, signal)) ??
+            [],
+        ] as const,
+    ),
+  );
+  return new Map(entries);
 }
