@@ -1,4 +1,5 @@
 import {
+  createEffect,
   createMemo,
   createSignal,
   from,
@@ -26,7 +27,10 @@ import {
 import { DISPLAY_COMPONENTS, NARROW_MODES } from "./index";
 import TimelineMinimap from "./TimelineMinimap";
 import {
+  canMapTimeline,
   createTimelineMap,
+  loadTimelineMapEnabled,
+  saveTimelineMapEnabled,
   type TimelineMapState,
 } from "../../services/TimelineMap";
 import { formatDateTime } from "./format";
@@ -61,11 +65,21 @@ export default function ResultsDisplay(props: ResultsDisplayProps) {
     ? from(props.feed.anchor$)
     : () => undefined;
 
-  // A map of the whole result set when the local relay speaks NIP-77
+  // A map of the whole result set when the local relay speaks NIP-77. It only
+  // talks to the relay while it is turned on
+  const mappable = canMapTimeline(props.feed.filters);
   const map = createTimelineMap(props.feed.filters ?? []);
+  const [mapOn, setMapOn] = createSignal(loadTimelineMapEnabled());
   const [mapState, setMapState] = createSignal<TimelineMapState | null>(null);
-  const mapSub = map.state$.subscribe(setMapState);
-  onCleanup(() => mapSub.unsubscribe());
+  createEffect(() => {
+    if (!mappable || !mapOn()) return setMapState(null);
+    const sub = map.state$.subscribe(setMapState);
+    onCleanup(() => sub.unsubscribe());
+  });
+  const toggleMap = (on: boolean) => {
+    setMapOn(on);
+    saveTimelineMapEnabled(on);
+  };
 
   let top: HTMLDivElement | undefined;
   // After a jump the new results start at the top of the list
@@ -110,6 +124,7 @@ export default function ResultsDisplay(props: ResultsDisplayProps) {
             anchor={anchor()}
             count={events().length}
             onJump={scrollToTop}
+            onClose={() => toggleMap(false)}
           />
         )}
       </Show>
@@ -129,7 +144,20 @@ export default function ResultsDisplay(props: ResultsDisplayProps) {
             </span>
           </Show>
         </h2>
-        <DisplaySwitcher query={props.query} resolved={resolved()} />
+        <div class="flex items-center gap-2">
+          <Show when={mappable}>
+            <button
+              class="btn"
+              classList={{ "btn-active": mapOn() }}
+              aria-pressed={mapOn()}
+              title="Show when every result happened, on a scrubbable map. Needs NIP-77 on the local relay"
+              onClick={() => toggleMap(!mapOn())}
+            >
+              Timeline map
+            </button>
+          </Show>
+          <DisplaySwitcher query={props.query} resolved={resolved()} />
+        </div>
       </div>
       <Show when={anchor() !== undefined}>
         <div class="mb-4 flex flex-wrap items-center gap-3">

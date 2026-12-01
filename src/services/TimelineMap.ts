@@ -7,8 +7,7 @@ import {
   combineLatest,
   defer,
   EMPTY,
-  firstValueFrom,
-  from,
+  lastValueFrom,
   map,
   type Observable,
   of,
@@ -18,15 +17,40 @@ import {
   switchMap,
   tap,
   timeout,
+  toArray,
 } from "rxjs";
 import { DEFAULT_LOCAL_RELAYS, getConfig } from "./ConfigService";
 import {
   mergeDetail,
-  probeTimeline,
-  toBuckets,
+  probeChunked,
+  type ChunkOptions,
   type MapBucket,
-  type ProbeOptions,
 } from "./NegentropyProbe";
+
+/** Time resolution of each chunk, as a fraction of its length */
+const CHUNK_BINS = 400;
+const SETTING_KEY = "timeline-map";
+
+/** Whether the timeline map is turned on, it is by default */
+export function loadTimelineMapEnabled(): boolean {
+  try {
+    return localStorage.getItem(SETTING_KEY) !== "off";
+  } catch {
+    return true;
+  }
+}
+
+export function saveTimelineMapEnabled(enabled: boolean) {
+  try {
+    localStorage.setItem(SETTING_KEY, enabled ? "on" : "off");
+  } catch {
+    // Not saved, it still applies until the page reloads
+  }
+}
+
+/** Negentropy filters have no full text search, so those results can't be mapped */
+export const canMapTimeline = (filters: Filter[] | undefined) =>
+  !!filters && filters.length > 0 && !filters.some((f) => f.search);
 
 export interface TimelineMapState {
   /** The local relay the map came from */
@@ -74,44 +98,37 @@ async function nip11Hint(relay: Relay): Promise<boolean | undefined> {
   }
 }
 
-/** NIP-45 count on the same relay, so the map can show real numbers */
-async function relayCount(
+/** When a few events happened, for ids negentropy gave no bounds for */
+async function eventTimes(
   relay: Relay,
-  filter: Filter,
-): Promise<number | undefined> {
+  ids: string[],
+): Promise<Map<string, number>> {
+  const times = new Map<string, number>();
   try {
-    const { count } = await firstValueFrom(
-      relay.count([filter]).pipe(timeout(5000)),
+    const events = await lastValueFrom(
+      relay.request({ ids }).pipe(toArray(), timeout(5000)),
     );
-    return typeof count === "number" ? count : undefined;
+    for (const event of events) times.set(event.id, event.created_at);
   } catch {
-    return undefined;
+    // The map falls back to placing them between their bounds
   }
+  return times;
 }
 
 /** Negentropy filters can't do `limit`, and the map covers every match */
 const mapFilter = ({ limit: _l, ...rest }: Filter): Filter => rest;
 
-/** Maps every OR branch on one relay and adds them up */
-function mapRelay(
-  relay: Relay,
-  filters: Filter[],
-  opts: ProbeOptions,
-  count: boolean,
-) {
+/**
+ * Maps every OR branch on one relay, a window at a time so the relay never
+ * loads every match at once, and adds them up
+ */
+function mapRelay(relay: Relay, filters: Filter[], opts: ChunkOptions) {
   return combineLatest(
     filters.map((filter) =>
-      combineLatest([
-        probeTimeline(relay, filter, opts),
-        count
-          ? from(relayCount(relay, filter)).pipe(startWith(undefined))
-          : of(undefined),
-      ]).pipe(
-        map(([result, total]) => ({
-          buckets: toBuckets(result, total),
-          complete: result.complete,
-        })),
-      ),
+      probeChunked(relay, filter, {
+        times: (ids) => eventTimes(relay, ids),
+        ...opts,
+      }),
     ),
   ).pipe(
     map((branches) => ({
@@ -138,8 +155,7 @@ function spanOf(buckets: MapBucket[]): [number, number] | undefined {
  * mapped, as negentropy filters have no `search`.
  */
 export function createTimelineMap(filters: Filter[]): TimelineMap {
-  if (filters.length === 0 || filters.some((f) => f.search))
-    return { state$: of(null), refine: () => {} };
+  if (!canMapTimeline(filters)) return { state$: of(null), refine: () => {} };
 
   const branches = filters.map(mapFilter);
   const urls = getConfig().localRelays ?? DEFAULT_LOCAL_RELAYS;
@@ -155,7 +171,10 @@ export function createTimelineMap(filters: Filter[]): TimelineMap {
     return defer(async () => support.get(url) ?? (await nip11Hint(relay))).pipe(
       switchMap((hint) =>
         // A relay that doesn't list NIP-77 gets a short time to prove it anyway
-        mapRelay(relay, branches, { timeout: hint ? 15_000 : 4_000 }, true),
+        mapRelay(relay, branches, {
+          timeout: hint ? 15_000 : 4_000,
+          bins: CHUNK_BINS,
+        }),
       ),
       tap(() => {
         answered = true;
@@ -186,8 +205,7 @@ export function createTimelineMap(filters: Filter[]): TimelineMap {
                 since: Math.max(f.since ?? 0, Math.floor(since)),
                 until: Math.min(f.until ?? Infinity, Math.ceil(until)),
               })),
-              { bins: 1000 },
-              false,
+              { bins: CHUNK_BINS },
             ).pipe(
               map((detail) => {
                 if (detail.complete)

@@ -24,6 +24,8 @@ interface TimelineMinimapProps {
   count: number;
   /** Called after a jump, so the results can scroll back to their top */
   onJump(): void;
+  /** Turn the map off */
+  onClose(): void;
 }
 
 /** Pixel height of a histogram row */
@@ -576,6 +578,14 @@ export default function TimelineMinimap(props: TimelineMinimapProps) {
           onClick={() => zoomAround(focus(), 2)}
         >
           −
+        </button>
+        <button
+          class="btn btn-square btn-ghost"
+          title="Hide the timeline map"
+          aria-label="Hide timeline map"
+          onClick={() => props.onClose()}
+        >
+          ✕
         </button>
       </div>
     </div>

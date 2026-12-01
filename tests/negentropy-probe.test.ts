@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { lastValueFrom, Observable, Subject } from "rxjs";
+import type { Filter } from "applesauce-core/helpers";
 import {
   compareBounds,
   decodeMessage,
@@ -9,6 +10,7 @@ import {
   MAX_BOUND,
   Mode,
   mergeDetail,
+  probeChunked,
   probeTimeline,
   toBuckets,
   type Bound,
@@ -55,14 +57,18 @@ function minimalBound(prev: Item, curr: Item): Bound {
  * fingerprints). Fingerprints never match, as with the probe's random ones.
  * `maxIds` stands in for a frame size limit.
  */
-function fakeServer(items: Item[], maxIds = Infinity) {
+function fakeServer(all: Item[], maxIds = Infinity) {
+  let items = all;
   const lowerBound = (from: number, bound: Bound) => {
     let i = from;
     while (i < items.length && compareBounds(items[i], bound) < 0) i++;
     return i;
   };
 
-  return (message: string): string => {
+  return (message: string, filter: Filter = {}): string => {
+    items = all.filter(
+      (i) => i.ts >= (filter.since ?? 0) && i.ts <= (filter.until ?? Infinity),
+    );
     const query = decodeMessage(message);
     const out: MessageRange[] = [];
     let prevIndex = 0;
@@ -123,21 +129,24 @@ function fakeServer(items: Item[], maxIds = Infinity) {
 }
 
 /** A socket wired straight to a fake server, answering on the next microtask */
-function fakeSocket(server: (message: string) => string) {
-  const stats = { rounds: 0, closed: false };
+function fakeSocket(server: (message: string, filter?: Filter) => string) {
+  const stats = { rounds: 0, closed: false, opens: [] as Filter[] };
   const incoming = new Subject<unknown[]>();
   let current = "";
+  let opened: Filter = {};
   const reply = (message: string) =>
     queueMicrotask(() => {
       stats.rounds++;
-      incoming.next(["NEG-MSG", current, server(message)]);
+      incoming.next(["NEG-MSG", current, server(message, opened)]);
     });
   const socket: NegentropySocket = {
     multiplex: (open, close, filter) =>
       new Observable((sub) => {
         const s = incoming.subscribe((m) => filter(m) && sub.next(m));
-        const [, id, , initial] = open() as [string, string, unknown, string];
+        const [, id, f, initial] = open() as [string, string, Filter, string];
         current = id;
+        opened = f;
+        stats.opens.push(f);
         reply(initial);
         return () => {
           close();
@@ -261,6 +270,72 @@ describe("probeTimeline", () => {
     await expect(lastValueFrom(probeTimeline(socket, {}))).rejects.toThrow(
       "blocked",
     );
+  });
+});
+
+describe("probeChunked", () => {
+  // Busy in the last ten days, quiet for years before
+  const NOW = 1_700_000_000;
+  const times = [
+    ...Array.from({ length: 5000 }, (_, i) => NOW - i * 150),
+    ...Array.from({ length: 500 }, (_, i) => NOW - 20 * 86400 - i * 86400 * 3),
+  ];
+
+  it("maps every event in windows that each hold a bounded number", async () => {
+    const items = makeItems(times);
+    const byId = new Map(items.map((i) => [hex(i.id), i.ts]));
+    const { socket, stats } = fakeSocket(fakeServer(items));
+    const result = await lastValueFrom(
+      probeChunked(
+        socket,
+        { kinds: [1] },
+        {
+          resolution: 0,
+          target: 1000,
+          pause: 0,
+          now: () => NOW,
+        },
+      ),
+    );
+    expect(result.complete).toBe(true);
+    const ids = result.buckets.flatMap((b) => b.ids ?? []);
+    expect(new Set(ids)).toEqual(new Set(items.map((i) => hex(i.id))));
+
+    // The windows are contiguous, newest first, and none is overloaded
+    const opens = stats.opens;
+    expect(opens[0].until).toBe(NOW);
+    expect(opens.at(-1)!.since).toBe(0);
+    for (let i = 1; i < opens.length; i++)
+      expect(opens[i].until).toBe(opens[i - 1].since! - 1);
+    const sizes = opens.map(
+      (f) => items.filter((i) => i.ts >= f.since! && i.ts <= f.until!).length,
+    );
+    // Density shifts can overshoot the target a little, never by the whole set
+    expect(Math.max(...sizes)).toBeLessThan(2500);
+    expect(opens.length).toBeLessThan(30);
+  });
+
+  it("stays inside the filter's own since and until", async () => {
+    const { socket, stats } = fakeSocket(fakeServer(makeItems(times)));
+    const since = NOW - 5 * 86400;
+    const result = await lastValueFrom(
+      probeChunked(
+        socket,
+        { since, until: NOW - 86400 },
+        {
+          target: 1000,
+          pause: 0,
+          now: () => NOW,
+        },
+      ),
+    );
+    expect(result.complete).toBe(true);
+    expect(stats.opens[0].until).toBe(NOW - 86400);
+    expect(stats.opens.at(-1)!.since).toBe(since);
+    for (const b of result.buckets) {
+      expect(b.since).toBeGreaterThanOrEqual(since);
+      expect(b.until).toBeLessThanOrEqual(NOW - 86400);
+    }
   });
 });
 
