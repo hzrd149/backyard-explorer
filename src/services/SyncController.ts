@@ -8,6 +8,7 @@ import {
 } from "./ConfigService";
 import { type MediaCacheStats, SyncMediaCache } from "./SyncMediaCache";
 import {
+  emptySyncState,
   loadSyncConfig,
   loadSyncState,
   syncDestinations,
@@ -15,8 +16,8 @@ import {
   saveSyncState,
 } from "./SyncConfig";
 import {
+  type AuthorPhase,
   type MediaSink,
-  type SyncBatch,
   syncAuthors,
   type SyncProgress,
 } from "./SyncEngine";
@@ -44,6 +45,7 @@ import type {
   SyncAppConfig,
   SyncRunConfig,
   SyncState,
+  SyncTarget,
 } from "./SyncTypes";
 
 const LAST_RUN_STORAGE_KEY = "sync-last-run";
@@ -59,19 +61,12 @@ export interface LogLine {
   message: string;
 }
 
-export interface BatchProgress {
+/** The author a run is syncing right now */
+export interface CurrentAuthor extends SyncTarget {
+  phase: AuthorPhase;
   since: number | null;
-  authors: number;
-  phase: "pending" | "discovering" | "inventory" | "syncing" | "done";
   existing?: number;
   relays?: number;
-}
-
-export interface RelayProgress {
-  batch: number;
-  relay: string;
-  authors: number;
-  status: SyncRelayStatus;
 }
 
 export type MediaProgress = MediaCacheStats;
@@ -89,10 +84,13 @@ export interface SyncRun {
   phase: "resolving" | "syncing" | "finishing" | "done";
   outcome?: RunOutcome;
   error?: string;
+  /** Authors in the run */
   authors: number;
-  batches: BatchProgress[];
-  /** Keyed by `${batch} ${relay}` */
-  relays: Record<string, RelayProgress>;
+  /** Authors finished, including skipped ones */
+  done: number;
+  current?: CurrentAuthor;
+  /** The current author's source relays, by URL */
+  relays: Record<string, SyncRelayStatus>;
   imported: number;
   publishFailures: number;
   results: Record<string, AuthorSyncResult>;
@@ -204,14 +202,6 @@ function saveState(state: SyncState): void {
   setStore("state", reconcile(structuredClone(state)));
 }
 
-function batchProgress(batches: SyncBatch[]): BatchProgress[] {
-  return batches.map((batch) => ({
-    since: batch.since,
-    authors: batch.authors.length,
-    phase: "pending",
-  }));
-}
-
 function outcomeOf(
   results: AuthorSyncResult[],
   stopped: boolean,
@@ -260,7 +250,7 @@ export async function startSync(options: StartOptions = {}): Promise<void> {
   });
 }
 
-/** Asks the running sync to stop; finished batches keep their cursors */
+/** Asks the running sync to stop; finished authors keep their cursors */
 export function stopSync(): void {
   if (!store.run?.running || store.run.stopping) return;
   setStore("run", "stopping", true);
@@ -292,7 +282,7 @@ async function runSync(options: StartOptions): Promise<void> {
     stopping: false,
     phase: "resolving",
     authors: 0,
-    batches: [],
+    done: 0,
     relays: {},
     imported: 0,
     publishFailures: 0,
@@ -329,42 +319,32 @@ async function runSync(options: StartOptions): Promise<void> {
         );
       case "plan":
         setStore("run", "phase", "syncing");
-        setStore("run", "authors", progress.authors);
-        return setStore("run", "batches", batchProgress(progress.batches));
-      case "batch":
-        return setStore("run", "batches", progress.index, (batch) => ({
-          ...batch,
-          phase: progress.phase,
-          ...(progress.existing !== undefined && {
-            existing: progress.existing,
-          }),
-          ...(progress.relays !== undefined && { relays: progress.relays }),
-        }));
+        return setStore("run", "authors", progress.authors.length);
+      case "author": {
+        const { author, phase, since, existing, relays } = progress;
+        // A new author starts with an empty relay table
+        if (store.run?.current?.pubkey !== author.pubkey)
+          setStore("run", "relays", reconcile({}));
+        return setStore("run", "current", {
+          ...author,
+          phase,
+          since,
+          ...(existing !== undefined && { existing }),
+          ...(relays !== undefined && { relays }),
+        });
+      }
       case "relay":
-        return setStore(
-          "run",
-          "relays",
-          `${progress.batch} ${progress.relay}`,
-          {
-            batch: progress.batch,
-            relay: progress.relay,
-            authors: progress.authors,
-            status: progress.status,
-          },
-        );
+        return setStore("run", "relays", progress.relay, progress.status);
       case "published":
         if (progress.ok) imported++;
         else publishFailures++;
         return;
-      case "results":
-        return setStore(
-          "run",
-          "results",
-          produce((results) => {
-            for (const result of progress.results)
-              results[result.pubkey] = result;
-          }),
-        );
+      case "result":
+        setStore("run", "done", (done) => done + 1);
+        return setStore("run", "results", progress.result.pubkey, {
+          ...progress.result,
+          errors: [...progress.result.errors],
+        });
     }
   };
 
@@ -411,6 +391,7 @@ async function runSync(options: StartOptions): Promise<void> {
 
   const outcome = outcomeOf(results, signal.aborted, error);
   const finishedAt = Date.now();
+  setStore("run", "current", undefined);
   setStore("run", {
     running: false,
     stopping: false,
@@ -644,7 +625,7 @@ export async function syncSource(key: string, full = false): Promise<void> {
 
 /** Forgets every cursor, so the next sync loads full histories again */
 export function clearSyncCursors(): void {
-  saveState({ version: 1, cursors: {} });
+  saveState(emptySyncState());
   log("Cursors cleared.");
 }
 

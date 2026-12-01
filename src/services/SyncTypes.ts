@@ -30,20 +30,14 @@ export interface SyncTarget {
 }
 
 export interface SyncTuning {
-  /** Author batches synced at once */
-  authorConcurrency: number;
-  /** Source relays synced at once within a batch */
+  /** Source relays loaded at once for an author */
   relayConcurrency: number;
-  /** Local relay publications in flight per batch */
+  /** Local relay publications in flight at once */
   publishConcurrency: number;
   /** Relay progress and publication timeout */
   timeoutMs: number;
   /** Fallback pagination block size */
   pageSize: number;
-  /** The most authors requested together in one filter */
-  batchSize: number;
-  /** Caps the outbox relays per batch via optimal relay selection; null uses every outbox */
-  maxConnections: number | null;
   /** Caps the outbox relays used per author; null uses every outbox */
   maxRelaysPerUser: number | null;
 }
@@ -76,6 +70,8 @@ export interface SyncState {
   version: 1;
   /** Inclusive resume timestamp per canonical lowercase hex pubkey */
   cursors: Record<string, number | null>;
+  /** When each tracked author last finished syncing, in Unix seconds, so the least recent go first */
+  lastSynced: Record<string, number>;
 }
 
 export type AuthorSyncStatus = "success" | "partial" | "failed" | "skipped";

@@ -1,10 +1,7 @@
 import { EventStore } from "applesauce-core";
 import {
-  createOutboxMap,
   matchFilter,
-  type ProfilePointer,
   relaySet,
-  selectOptimalRelays,
   unixNow,
   verifyEvent,
 } from "applesauce-core/helpers";
@@ -12,21 +9,16 @@ import type { NostrEvent } from "applesauce-core/helpers/event";
 import type { Filter } from "applesauce-core/helpers/filter";
 import {
   createSyncLoader,
-  type SyncLoader,
   type SyncLoaderPool,
   type SyncLoaderStatus,
   type SyncRelayStatus,
 } from "applesauce-loaders/loaders";
 import {
-  defer,
-  from,
   lastValueFrom,
   map,
   merge,
   mergeMap,
   Observable,
-  share,
-  takeLast,
   takeUntil,
   toArray,
 } from "rxjs";
@@ -40,7 +32,6 @@ import type {
   SyncRunConfig,
   SyncState,
   SyncTarget,
-  SyncTuning,
 } from "./SyncTypes";
 
 /** Something that mirrors the media an event references, e.g. a Blossom cache */
@@ -48,60 +39,45 @@ export interface MediaSink {
   enqueue(event: NostrEvent): void;
 }
 
+/** What the author being synced is doing */
+export type AuthorPhase = "discovering" | "inventory" | "syncing";
+
 /** Progress reported while a sync runs */
 export type SyncProgress =
   | { type: "log"; message: string }
   | { type: "list"; source: ListSource; members: number | undefined }
-  | { type: "plan"; authors: number; batches: SyncBatch[] }
+  /** The authors to sync, in the order they will run */
+  | { type: "plan"; authors: SyncTarget[] }
   | {
-      type: "batch";
-      index: number;
-      phase: "discovering" | "inventory" | "syncing" | "done";
+      type: "author";
+      author: SyncTarget;
+      phase: AuthorPhase;
+      /** The inclusive lower bound of the load, or null for full history */
+      since: number | null;
       /** Events already on the local relays, once the inventory is loaded */
       existing?: number;
-      /** Source relays planned for the batch */
+      /** Source relays being loaded from */
       relays?: number;
     }
-  | {
-      type: "relay";
-      batch: number;
-      relay: string;
-      authors: number;
-      status: SyncRelayStatus;
-    }
+  | { type: "relay"; pubkey: string; relay: string; status: SyncRelayStatus }
   | { type: "published"; pubkey: string; ok: boolean }
-  | { type: "results"; batch: number; results: AuthorSyncResult[] };
+  | { type: "result"; result: AuthorSyncResult };
 
 export interface SyncOptions {
   /** Ignore cursors when fetching; stored cursors never move backwards */
   full?: boolean;
-  /** Overrides {@link SyncTuning.authorConcurrency} */
-  authorConcurrency?: number;
-  /** Stops the run: unstarted batches are skipped, running ones wind down */
+  /** Stops the run: the current author winds down and the rest are skipped */
   signal?: AbortSignal;
   /** Mirrors media from local relay inventory and published events */
   media?: MediaSink;
   onProgress?: (progress: SyncProgress) => void;
-  /** Called with the updated state after each batch, to persist cursors */
+  /** Called with the updated state after each tracked author, to persist it */
   onState?: (state: SyncState) => void;
 }
 
 interface LoadResult {
   events: NostrEvent[];
   status: SyncLoaderStatus;
-}
-
-/** A group of authors synced together with one shared filter */
-export interface SyncBatch {
-  /** The inclusive lower bound shared by the batch, or null for a full history load */
-  since: number | null;
-  authors: SyncTarget[];
-}
-
-/** One source relay and the authors whose events are loaded from it */
-export interface RelayTask {
-  relay: string;
-  authors: string[];
 }
 
 export const STOPPED = "Stopped before finishing";
@@ -150,19 +126,24 @@ export function shouldPublishEvent(
 }
 
 /**
- * The new cursor after a batch: the latest imported timestamp, but never past
- * an earlier failed publication, so resuming inclusively retries it
+ * The new cursor after an author syncs: the latest timestamp the local relays
+ * hold, but never past an earlier failed publication, so resuming inclusively
+ * retries it
  */
 export function advanceCursor(
   cursor: number | null,
-  importedTimestamps: number[],
+  heldTimestamps: number[],
   failedTimestamps: number[],
 ): number | null {
-  if (importedTimestamps.length === 0) return cursor;
-  const latest = Math.max(cursor ?? 0, ...importedTimestamps);
-  return failedTimestamps.length > 0
-    ? Math.max(cursor ?? 0, Math.min(latest, ...failedTimestamps))
-    : latest;
+  if (heldTimestamps.length === 0) return cursor;
+  // Loops rather than spreads: a full history can hold more events than fit
+  // in an argument list
+  let latest = cursor ?? 0;
+  for (const timestamp of heldTimestamps)
+    if (timestamp > latest) latest = timestamp;
+  for (const timestamp of failedTimestamps)
+    if (timestamp < latest) latest = timestamp;
+  return Math.max(cursor ?? 0, latest);
 }
 
 function relayErrors(status: SyncLoaderStatus): string[] {
@@ -225,160 +206,57 @@ export async function runLoader(
   return { events, status };
 }
 
-const DAY = 24 * 60 * 60;
-/** Cursor ages that split authors into cohorts, so one stale cursor can't widen a recent cohort's window */
-const COHORT_AGES = [DAY, 7 * DAY, 30 * DAY, 365 * DAY];
-
 /**
- * Groups authors into batches that share one filter. Authors are bucketed by
- * cursor age and each bucket uses its oldest cursor, which keeps every
- * author's inclusive resume point while bounding over-fetching. Authors
- * without a cursor form a full-history cohort. Each cohort is split into
- * batches of at most `batchSize`.
+ * The relays to load one author from: their NIP-65 outboxes, optionally
+ * capped, plus the extra relays every author is searched on
  */
-export function planBatches(
-  authors: SyncTarget[],
-  sinceOf: (pubkey: string) => number | null,
-  batchSize: number,
-  now = unixNow(),
-): SyncBatch[] {
-  const cohorts = new Map<number, SyncBatch>();
-  for (const author of authors) {
-    const since = sinceOf(author.pubkey);
-    const age =
-      since === null
-        ? -1
-        : COHORT_AGES.findIndex((limit) => now - since <= limit);
-    const bucket =
-      since === null
-        ? COHORT_AGES.length + 1
-        : age === -1
-          ? COHORT_AGES.length
-          : age;
-    const cohort = cohorts.get(bucket) ?? { since, authors: [] };
-    if (since !== null && cohort.since !== null)
-      cohort.since = Math.min(cohort.since, since);
-    cohort.authors.push(author);
-    cohorts.set(bucket, cohort);
-  }
-
-  // Recent cohorts are cheap, so they run first; the full-history cohort runs last
-  return [...cohorts.entries()]
-    .sort(([a], [b]) => a - b)
-    .flatMap(([, cohort]) => {
-      const batches: SyncBatch[] = [];
-      for (let i = 0; i < cohort.authors.length; i += batchSize) {
-        batches.push({
-          since: cohort.since,
-          authors: cohort.authors.slice(i, i + batchSize),
-        });
-      }
-      return batches;
-    });
+export function authorRelays(
+  outboxes: string[],
+  extraRelays: string[],
+  maxRelaysPerUser: number | null,
+): string[] {
+  const own = relaySet(outboxes);
+  return relaySet(
+    maxRelaysPerUser === null ? own : own.slice(0, maxRelaysPerUser),
+    extraRelays,
+  );
 }
 
 /**
- * Builds the outbox map for a batch: which authors to request from which
- * relay. NIP-65 outboxes are optionally narrowed by optimal relay selection,
- * then `extraRelays` are added for every author. Authors with no relays are
- * left out. The relays serving the most authors come first.
+ * Puts the authors synced longest ago (or never) first, so a run that was
+ * interrupted picks up with the authors it didn't reach
  */
-export function planRelayTasks(
-  outboxes: Map<string, string[]>,
-  extraRelays: string[],
-  selection: Pick<SyncTuning, "maxConnections" | "maxRelaysPerUser">,
-): RelayTask[] {
-  let pointers: ProfilePointer[] = [...outboxes].map(([pubkey, relays]) => ({
-    pubkey,
-    relays,
-  }));
-  if (
-    selection.maxConnections !== null ||
-    selection.maxRelaysPerUser !== null
-  ) {
-    pointers = selectOptimalRelays(pointers, {
-      maxConnections: selection.maxConnections ?? Infinity,
-      maxRelaysPerUser: selection.maxRelaysPerUser ?? undefined,
-    });
-  }
-  const withExtras = pointers.map((pointer) => ({
-    pubkey: pointer.pubkey,
-    relays: relaySet(pointer.relays ?? [], extraRelays),
-  }));
-
-  return Object.entries(createOutboxMap(withExtras))
-    .map(([relay, users]) => ({
-      relay,
-      authors: [...new Set(users.map((user) => user.pubkey))].sort(),
-    }))
-    .sort(
-      (a, b) =>
-        b.authors.length - a.authors.length || a.relay.localeCompare(b.relay),
-    );
+export function orderAuthors(
+  authors: SyncTarget[],
+  lastSynced: Record<string, number>,
+): SyncTarget[] {
+  return [...authors].sort(
+    (a, b) => (lastSynced[a.pubkey] ?? 0) - (lastSynced[b.pubkey] ?? 0),
+  );
 }
 
 function buildFilter(
   config: SyncAppConfig,
-  authors: string[],
+  pubkey: string,
   since: number | null,
 ): Filter {
   return {
-    authors,
+    authors: [pubkey],
     ...(config.kinds.include && { kinds: config.kinds.include }),
     ...(since !== null && { since }),
   };
 }
 
-type TaskOutput =
-  | { event: NostrEvent }
-  | { task: RelayTask; status: SyncLoaderStatus; final: boolean };
-
-/** Runs one relay task: emits its events as they arrive and every status, the last one marked final */
-function runTask(
-  loader: SyncLoader,
-  config: SyncAppConfig,
-  filter: Filter,
-  task: RelayTask,
-): Observable<TaskOutput> {
-  return defer(() => {
-    const { events$, status$ } = loader({
-      ...loadRequest(config, [task.relay], {
-        ...filter,
-        authors: task.authors,
-      }),
-      concurrency: 1,
-    });
-    const statuses$ = status$.pipe(share());
-    return merge(
-      events$.pipe(map((event) => ({ event }))),
-      statuses$.pipe(map((status) => ({ task, status, final: false }))),
-      statuses$.pipe(
-        takeLast(1),
-        map((status) => ({ task, status, final: true })),
-      ),
-    );
-  });
-}
-
-interface AuthorProgress {
-  errors: string[];
-  imported: number[];
-  failed: number[];
-}
-
-function describeTask(task: RelayTask, status: SyncLoaderStatus): string {
-  const relay = Object.values(status.relays)[0];
+function describeRelay(status: SyncRelayStatus): string {
   const method =
-    relay?.method === "negentropy"
+    status.method === "negentropy"
       ? "NIP-77"
-      : relay?.method === "request"
+      : status.method === "request"
         ? "REQ"
         : "-";
   const outcome =
-    relay?.state === "complete"
-      ? `${relay.count} events`
-      : (relay?.state ?? "unknown");
-  return `${task.relay}: ${outcome} via ${method} for ${task.authors.length} authors`;
+    status.state === "complete" ? `${status.count} events` : status.state;
+  return `${status.relay}: ${outcome} via ${method}`;
 }
 
 /** What the local relays already hold for a batch */
@@ -432,240 +310,196 @@ async function loadInventory(
   }
 }
 
-async function syncBatch(
+/** Publishes an event to the local relays that don't have it yet */
+async function publishLocally(
   config: SyncRunConfig,
-  state: SyncState,
-  batch: SyncBatch,
-  index: number,
-  total: number,
-  tracked: Set<string>,
-  options: SyncOptions,
-): Promise<AuthorSyncResult[]> {
+  inventory: Inventory,
+  event: NostrEvent,
+): Promise<void> {
+  const failures: string[] = [];
+  await Promise.all(
+    inventory.missing(config.destinations, event.id).map(async (relay) => {
+      try {
+        const response = await pool.relay(relay).publish(event, {
+          timeout: config.sync.timeoutMs,
+          ...relayAuthOptions(config),
+        });
+        if (!response.ok)
+          throw new Error(response.message || "relay rejected event");
+      } catch (error) {
+        failures.push(
+          config.destinations.length > 1
+            ? `${relay}: ${message(error)}`
+            : message(error),
+        );
+      }
+    }),
+  );
+  // An event counts once every local relay has it, so a relay that refused
+  // it is retried next time
+  if (failures.length) throw new Error(failures.join("; "));
+}
+
+/**
+ * Copies one author's events into the local relays: finds their outboxes,
+ * loads what the local relays already hold, then loads the rest from every
+ * source relay at once and publishes what's missing. The returned cursor only
+ * moves when the author finished without being stopped.
+ */
+export async function syncAuthor(
+  config: SyncRunConfig,
+  author: SyncTarget,
+  cursor: number | null,
+  since: number | null,
+  options: SyncOptions = {},
+): Promise<AuthorSyncResult> {
   const { signal, media } = options;
+  const { pubkey, label } = author;
   const report = options.onProgress ?? (() => {});
   const log = (message: string) => report({ type: "log", message });
+  const phase = (
+    phase: AuthorPhase,
+    extra: { existing?: number; relays?: number } = {},
+  ) => report({ type: "author", author, phase, since, ...extra });
+
+  const errors: string[] = [];
+  /** Timestamps the local relays are known to hold */
+  const held: number[] = [];
+  /** Timestamps that may still be missing, which the cursor must not pass */
+  const failed: number[] = [];
+  let imported = 0;
   const store = archiveStore();
-  const pubkeys = batch.authors.map((author) => author.pubkey);
-  const progress = new Map<string, AuthorProgress>(
-    pubkeys.map((pubkey) => [pubkey, { errors: [], imported: [], failed: [] }]),
-  );
-  const cursorOf = (pubkey: string) =>
-    tracked.has(pubkey) ? (state.cursors[pubkey] ?? null) : null;
-  const fail = (pubkeys: Iterable<string>, error: string) => {
-    for (const pubkey of pubkeys) progress.get(pubkey)!.errors.push(error);
-  };
-  let covered = new Set<string>();
-  let planned = false;
 
-  const label = `batch ${index + 1}/${total}`;
-  const window =
-    batch.since === null
-      ? "full history"
-      : `since ${new Date(batch.since * 1000).toISOString()}`;
-  log(`Syncing ${label}: ${pubkeys.length} authors, ${window}`);
-  report({ type: "batch", index, phase: "discovering" });
+  const result = (
+    status: AuthorSyncResult["status"],
+    next: number | null,
+  ): AuthorSyncResult => ({
+    pubkey,
+    label,
+    status,
+    imported,
+    cursor: next,
+    errors,
+  });
+
   try {
-    const outboxes = await loadSyncOutboxes(pubkeys, signal);
-    const listed = [...outboxes.values()].filter((relays) => relays.length);
-    log(`Found relay lists for ${listed.length} of ${pubkeys.length} authors.`);
-    const tasks = planRelayTasks(outboxes, config.extraRelays, config.sync);
-    covered = new Set(tasks.flatMap((task) => task.authors));
-    planned = true;
-
-    if (covered.size > 0 && !signal?.aborted) {
-      report({
-        type: "batch",
-        index,
-        phase: "inventory",
-        relays: tasks.length,
-      });
-      const filter = buildFilter(config, [...covered], batch.since);
-      const inventory = planInventory(
-        await Promise.all(
-          config.destinations.map((relay) =>
-            loadInventory(relay, filter, config, signal),
-          ),
-        ),
-      );
-      // Events every local relay has are in the store, so NIP-77 relays only
-      // send the events at least one of them is missing
-      for (const event of inventory.everywhere) store.add(event);
-      const seen = new Set(inventory.everywhere.map((event) => event.id));
-      for (const event of inventory.all) media?.enqueue(event);
-      log(
-        `Loaded ${inventory.all.length} local relay events; syncing ${covered.size} authors from ` +
-          `${tasks.length} relays...`,
-      );
-      report({
-        type: "batch",
-        index,
-        phase: "syncing",
-        existing: inventory.all.length,
-        relays: tasks.length,
-      });
-
-      const loader = createSyncLoader({ eventStore: store, pool: pool });
-      await lastValueFrom(
-        from(tasks).pipe(
-          mergeMap(
-            (task) => runTask(loader, config, filter, task),
-            config.sync.relayConcurrency,
-          ),
-          takeUntil(aborted(signal)),
-          mergeMap(async (output) => {
-            if ("status" in output) {
-              const relay = Object.values(output.status.relays)[0];
-              if (relay)
-                report({
-                  type: "relay",
-                  batch: index,
-                  relay: output.task.relay,
-                  authors: output.task.authors.length,
-                  status: relay,
-                });
-              if (!output.final) return;
-              log(describeTask(output.task, output.status));
-              for (const error of relayErrors(output.status))
-                fail(output.task.authors, error);
-              const gap = incompleteBoundary(output.status);
-              if (gap !== undefined) {
-                // Events in that second may be missing, so no cursor may pass it
-                const error = `${output.task.relay}: events at ${new Date(gap * 1000).toISOString()} may be missing; raise the page size`;
-                for (const pubkey of output.task.authors) {
-                  const author = progress.get(pubkey)!;
-                  author.errors.push(error);
-                  author.failed.push(gap);
-                }
-              }
-              return;
-            }
-            const { event } = output;
-            // Several relays return the same event; claim it before the publish awaits
-            if (!shouldPublishEvent(event, filter, config.kinds.exclude, seen))
-              return;
-            seen.add(event.id);
-            const author = progress.get(event.pubkey)!;
-            try {
-              const failures: string[] = [];
-              await Promise.all(
-                inventory
-                  .missing(config.destinations, event.id)
-                  .map(async (relay) => {
-                    try {
-                      const response = await pool.relay(relay).publish(event, {
-                        timeout: config.sync.timeoutMs,
-                        ...relayAuthOptions(config),
-                      });
-                      if (!response.ok)
-                        throw new Error(
-                          response.message || "relay rejected event",
-                        );
-                    } catch (error) {
-                      failures.push(
-                        config.destinations.length > 1
-                          ? `${relay}: ${message(error)}`
-                          : message(error),
-                      );
-                    }
-                  }),
-              );
-              // An event counts once every local relay has it, so a relay
-              // that refused it is retried next time
-              if (failures.length) throw new Error(failures.join("; "));
-              media?.enqueue(event);
-              author.imported.push(event.created_at);
-              report({ type: "published", pubkey: event.pubkey, ok: true });
-            } catch (error) {
-              author.errors.push(`Publish ${event.id}: ${message(error)}`);
-              author.failed.push(event.created_at);
-              report({ type: "published", pubkey: event.pubkey, ok: false });
-            }
-          }, config.sync.publishConcurrency),
-        ),
-        { defaultValue: undefined },
-      );
+    phase("discovering");
+    const outboxes = (await loadSyncOutboxes([pubkey], signal)).get(pubkey);
+    const relays = authorRelays(
+      outboxes ?? [],
+      config.extraRelays,
+      config.sync.maxRelaysPerUser,
+    );
+    if (signal?.aborted) {
+      errors.push(STOPPED);
+      return result("skipped", cursor);
     }
-    if (signal?.aborted) fail(planned ? covered : pubkeys, STOPPED);
+    if (relays.length === 0) {
+      errors.push(
+        "No relay list (NIP-65) found, and no extra relays to search",
+      );
+      return result("skipped", cursor);
+    }
+
+    phase("inventory", { relays: relays.length });
+    const filter = buildFilter(config, pubkey, since);
+    const inventory = planInventory(
+      await Promise.all(
+        config.destinations.map((relay) =>
+          loadInventory(relay, filter, config, signal),
+        ),
+      ),
+    );
+    // Events every local relay has go in the store, so NIP-77 relays only
+    // send the ones at least one of them is missing
+    for (const event of inventory.everywhere) {
+      store.add(event);
+      held.push(event.created_at);
+    }
+    const seen = new Set(inventory.everywhere.map((event) => event.id));
+    for (const event of inventory.all) media?.enqueue(event);
+
+    phase("syncing", { existing: inventory.all.length, relays: relays.length });
+    const loader = createSyncLoader({ eventStore: store, pool });
+    const { events$, status$ } = loader(loadRequest(config, relays, filter));
+    let finalStatus: SyncLoaderStatus | undefined;
+    const relayProgress$ = status$.pipe(
+      map((status) => {
+        finalStatus = status;
+        for (const relay of Object.values(status.relays))
+          report({ type: "relay", pubkey, relay: relay.relay, status: relay });
+        return undefined;
+      }),
+    );
+    await lastValueFrom(
+      merge(events$, relayProgress$).pipe(
+        takeUntil(aborted(signal)),
+        mergeMap(async (event) => {
+          if (!event) return;
+          // Several relays return the same event; claim it before the publish awaits
+          if (!shouldPublishEvent(event, filter, config.kinds.exclude, seen))
+            return;
+          seen.add(event.id);
+          try {
+            await publishLocally(config, inventory, event);
+            media?.enqueue(event);
+            imported++;
+            held.push(event.created_at);
+            report({ type: "published", pubkey, ok: true });
+          } catch (error) {
+            errors.push(`Publish ${event.id}: ${message(error)}`);
+            failed.push(event.created_at);
+            report({ type: "published", pubkey, ok: false });
+          }
+        }, config.sync.publishConcurrency),
+      ),
+      { defaultValue: undefined },
+    );
+
+    if (finalStatus) {
+      for (const relay of Object.values(finalStatus.relays))
+        log(describeRelay(relay));
+      errors.push(...relayErrors(finalStatus));
+      const gap = incompleteBoundary(finalStatus);
+      if (gap !== undefined) {
+        // Events in that second may be missing, so the cursor may not pass it
+        errors.push(
+          `Events at ${new Date(gap * 1000).toISOString()} may be missing; raise the page size`,
+        );
+        failed.push(gap);
+      }
+    }
   } catch (error) {
-    fail(planned ? covered : pubkeys, message(error));
-    log(`Failed ${label}: ${message(error)}`);
+    errors.push(message(error));
   } finally {
     store.dispose();
   }
 
-  const results = batch.authors.map((author): AuthorSyncResult => {
-    const { pubkey, label } = author;
-    const { errors, imported, failed } = progress.get(pubkey)!;
-    const cursor = cursorOf(pubkey);
-    if (planned && !covered.has(pubkey)) {
-      return {
-        pubkey,
-        label,
-        status: "skipped",
-        imported: 0,
-        cursor,
-        errors: [
-          ...errors,
-          "No relay list (NIP-65) found, and no extra relays to search",
-        ],
-      };
-    }
-
-    const latest = advanceCursor(cursor, imported, failed);
-    if (tracked.has(pubkey) && imported.length > 0)
-      state.cursors[pubkey] = latest;
-    const status =
-      errors.length > 0
-        ? imported.length > 0
-          ? "partial"
-          : "failed"
-        : "success";
-    if (imported.length > 0 || errors.length > 0) {
-      log(
-        `Finished ${name(author)}: ${imported.length} imported${
-          errors.length ? `, ${errors.length} errors` : ""
-        }.`,
-      );
-    }
-    return {
-      pubkey,
-      label,
-      status,
-      imported: imported.length,
-      cursor: latest,
-      errors,
-    };
-  });
-  report({ type: "batch", index, phase: "done" });
-  report({ type: "results", batch: index, results });
-  return results;
-}
-
-async function mapConcurrent<T, R>(
-  items: T[],
-  concurrency: number,
-  mapper: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let next = 0;
-  const workers = Array.from(
-    { length: Math.min(Math.max(1, concurrency), items.length) },
-    async () => {
-      while (true) {
-        const index = next++;
-        if (index >= items.length) return;
-        results[index] = await mapper(items[index], index);
-      }
-    },
-  );
-  await Promise.all(workers);
-  return results;
+  // Events arrive out of order, so a stopped author keeps its old cursor
+  if (signal?.aborted) {
+    errors.push(STOPPED);
+    return result(imported > 0 ? "partial" : "skipped", cursor);
+  }
+  const next = advanceCursor(cursor, held, failed);
+  const status =
+    errors.length > 0 ? (imported > 0 ? "partial" : "failed") : "success";
+  if (imported > 0 || errors.length > 0) {
+    log(
+      `Finished ${name(author)}: ${imported} imported${
+        errors.length ? `, ${errors.length} errors` : ""
+      }.`,
+    );
+  }
+  return result(status, next);
 }
 
 /**
- * Mirrors every tracked author, or just `requested` pubkeys, into the
- * local relays. Requested pubkeys that no source tracks get a one-off full
- * sync and their cursors are never stored. `state` is updated in place.
+ * Mirrors every tracked author, or just `requested` pubkeys, into the local
+ * relays, one author at a time. Authors synced longest ago go first, and each
+ * tracked author's cursor is saved as soon as they finish, so a reload or a
+ * stop loses at most the author in progress. Requested pubkeys that no source
+ * tracks get a one-off full sync and nothing is stored for them. `state` is
+ * updated in place.
  */
 export async function syncAuthors(
   config: SyncRunConfig,
@@ -697,54 +531,42 @@ export async function syncAuthors(
     );
   }
 
-  const tracked = new Set(
-    authors
-      .filter((author) => known.has(author.pubkey))
-      .map((author) => author.pubkey),
-  );
-  const batches = planBatches(
-    authors,
-    (pubkey) =>
-      options.full || !tracked.has(pubkey)
-        ? null
-        : (state.cursors[pubkey] ?? null),
-    config.sync.batchSize,
-  );
-  report({ type: "plan", authors: authors.length, batches });
+  const queue = orderAuthors(authors, state.lastSynced);
+  report({ type: "plan", authors: queue });
 
-  const results = await mapConcurrent(
-    batches,
-    options.authorConcurrency ?? config.sync.authorConcurrency,
-    async (batch, index) => {
-      if (options.signal?.aborted) {
-        const results = batch.authors.map((author): AuthorSyncResult => ({
-          pubkey: author.pubkey,
-          label: author.label,
-          status: "skipped",
-          imported: 0,
-          cursor: tracked.has(author.pubkey)
-            ? (state.cursors[author.pubkey] ?? null)
-            : null,
-          errors: [STOPPED],
-        }));
-        report({ type: "results", batch: index, results });
-        return results;
-      }
-      const results = await syncBatch(
+  const results: AuthorSyncResult[] = [];
+  for (const author of queue) {
+    const tracked = known.has(author.pubkey);
+    const cursor = tracked ? (state.cursors[author.pubkey] ?? null) : null;
+    let result: AuthorSyncResult;
+    if (options.signal?.aborted) {
+      result = {
+        pubkey: author.pubkey,
+        label: author.label,
+        status: "skipped",
+        imported: 0,
+        cursor,
+        errors: [STOPPED],
+      };
+    } else {
+      result = await syncAuthor(
         config,
-        state,
-        batch,
-        index,
-        batches.length,
-        tracked,
+        author,
+        cursor,
+        options.full ? null : cursor,
         options,
       );
-      options.onState?.(state);
-      return results;
-    },
-  );
-  const byPubkey = new Map(
-    results.flat().map((result) => [result.pubkey, result]),
-  );
+      if (tracked && !options.signal?.aborted) {
+        if (result.cursor !== null)
+          state.cursors[author.pubkey] = result.cursor;
+        state.lastSynced[author.pubkey] = unixNow();
+        options.onState?.(state);
+      }
+    }
+    results.push(result);
+    report({ type: "result", result });
+  }
+
+  const byPubkey = new Map(results.map((result) => [result.pubkey, result]));
   return authors.map((author) => byPubkey.get(author.pubkey)!);
 }

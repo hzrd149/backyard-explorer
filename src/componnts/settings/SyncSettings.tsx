@@ -15,13 +15,10 @@ const AUTO_SYNC_CHOICES: [string, string][] = [
 ];
 
 const PERFORMANCE: [keyof SyncSettingsDraft, string, string?][] = [
-  ["batchSize", "Authors per batch"],
-  ["authorConcurrency", "Batches at once"],
   ["relayConcurrency", "Relays at once"],
   ["publishConcurrency", "Publishes at once"],
   ["timeoutSeconds", "Timeout (seconds)"],
   ["pageSize", "Page size"],
-  ["maxConnections", "Most relays per batch", "No limit"],
   ["maxRelaysPerUser", "Most relays per author", "No limit"],
 ];
 

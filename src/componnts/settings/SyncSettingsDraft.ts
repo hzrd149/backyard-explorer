@@ -9,13 +9,10 @@ export interface SyncSettingsDraft {
   /** Minutes between automatic syncs, "" for off */
   autoSyncMinutes: string;
   relayAuth: boolean;
-  batchSize: string;
-  authorConcurrency: string;
   relayConcurrency: string;
   publishConcurrency: string;
   timeoutSeconds: string;
   pageSize: string;
-  maxConnections: string;
   maxRelaysPerUser: string;
 }
 
@@ -26,13 +23,10 @@ export function syncDraftFromConfig(config: SyncAppConfig): SyncSettingsDraft {
     excludeKinds: config.kinds.exclude.join(", "),
     autoSyncMinutes: String(config.autoSyncMinutes ?? ""),
     relayAuth: config.relayAuth,
-    batchSize: String(config.sync.batchSize),
-    authorConcurrency: String(config.sync.authorConcurrency),
     relayConcurrency: String(config.sync.relayConcurrency),
     publishConcurrency: String(config.sync.publishConcurrency),
     timeoutSeconds: String(config.sync.timeoutMs / 1000),
     pageSize: String(config.sync.pageSize),
-    maxConnections: String(config.sync.maxConnections ?? ""),
     maxRelaysPerUser: String(config.sync.maxRelaysPerUser ?? ""),
   };
 }
@@ -77,13 +71,10 @@ export function syncConfigFromDraft(
     autoSyncMinutes: optional(draft.autoSyncMinutes, "Automatic sync"),
     relayAuth: draft.relayAuth,
     sync: {
-      batchSize: number(draft.batchSize, "Authors per batch"),
-      authorConcurrency: number(draft.authorConcurrency, "Batches at once"),
       relayConcurrency: number(draft.relayConcurrency, "Relays at once"),
       publishConcurrency: number(draft.publishConcurrency, "Publishes at once"),
       timeoutMs: Math.round(number(draft.timeoutSeconds, "Timeout") * 1000),
       pageSize: number(draft.pageSize, "Page size"),
-      maxConnections: optional(draft.maxConnections, "Most relays per batch"),
       maxRelaysPerUser: optional(
         draft.maxRelaysPerUser,
         "Most relays per author",

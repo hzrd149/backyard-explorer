@@ -17,21 +17,16 @@ import type {
 const CONFIG_STORAGE_KEY = "sync-config";
 const STATE_STORAGE_KEY = "sync-state";
 
-export const DEFAULT_BATCH_SIZE = 200;
-
 export function defaultSyncConfig(): SyncAppConfig {
   return {
     version: 1,
     extraRelays: [],
     kinds: { include: null, exclude: [] },
     sync: {
-      authorConcurrency: 1,
       relayConcurrency: 10,
       publishConcurrency: 8,
       timeoutMs: 30_000,
       pageSize: 500,
-      batchSize: DEFAULT_BATCH_SIZE,
-      maxConnections: null,
       maxRelaysPerUser: null,
     },
     sources: [],
@@ -41,7 +36,7 @@ export function defaultSyncConfig(): SyncAppConfig {
 }
 
 export function emptySyncState(): SyncState {
-  return { version: 1, cursors: {} };
+  return { version: 1, cursors: {}, lastSynced: {} };
 }
 
 function object(value: unknown, name: string): Record<string, unknown> {
@@ -190,10 +185,6 @@ export function parseSyncConfig(value: unknown): SyncAppConfig {
     extraRelays: relayList(root.extraRelays, "extraRelays"),
     kinds: { include, exclude },
     sync: {
-      authorConcurrency: integer(
-        sync.authorConcurrency,
-        "sync.authorConcurrency",
-      ),
       relayConcurrency: integer(sync.relayConcurrency, "sync.relayConcurrency"),
       publishConcurrency: integer(
         sync.publishConcurrency,
@@ -201,14 +192,6 @@ export function parseSyncConfig(value: unknown): SyncAppConfig {
       ),
       timeoutMs: integer(sync.timeoutMs, "sync.timeoutMs"),
       pageSize: integer(sync.pageSize, "sync.pageSize"),
-      batchSize:
-        sync.batchSize === undefined
-          ? DEFAULT_BATCH_SIZE
-          : integer(sync.batchSize, "sync.batchSize"),
-      maxConnections: optionalInteger(
-        sync.maxConnections,
-        "sync.maxConnections",
-      ),
       maxRelaysPerUser: optionalInteger(
         sync.maxRelaysPerUser,
         "sync.maxRelaysPerUser",
@@ -241,7 +224,19 @@ export function parseSyncState(value: unknown): SyncState {
     }
     cursors[key] = cursor as number | null;
   }
-  return { version: 1, cursors };
+
+  // Older state has no lastSynced; those authors simply sync first
+  const lastSynced: Record<string, number> = {};
+  if (root.lastSynced !== undefined) {
+    for (const [key, time] of Object.entries(
+      object(root.lastSynced, "state.lastSynced"),
+    )) {
+      if (!/^[0-9a-f]{64}$/.test(key))
+        throw new Error(`state lastSynced key is not canonical hex: ${key}`);
+      lastSynced[key] = integer(time, `state.lastSynced[${key}]`, 0);
+    }
+  }
+  return { version: 1, cursors, lastSynced };
 }
 
 function readStorage<T>(

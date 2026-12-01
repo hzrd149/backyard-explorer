@@ -175,9 +175,9 @@ describe("sync config", () => {
 });
 
 describe("sync state", () => {
-  it("accepts null and timestamp cursors", () => {
+  it("accepts null and timestamp cursors, and state without lastSynced", () => {
     expect(parseSyncState({ version: 1, cursors: { [AUTHOR]: null } })).toEqual(
-      { version: 1, cursors: { [AUTHOR]: null } },
+      { version: 1, cursors: { [AUTHOR]: null }, lastSynced: {} },
     );
     expect(
       parseSyncState({ version: 1, cursors: { [AUTHOR]: 1_700_000_000 } })
@@ -195,6 +195,19 @@ describe("sync state", () => {
     expect(() =>
       parseSyncState({ version: 1, cursors: { [AUTHOR]: -1 } }),
     ).toThrow("non-negative integer");
+  });
+
+  it("keeps when each author last synced", () => {
+    expect(
+      parseSyncState({
+        version: 1,
+        cursors: {},
+        lastSynced: { [AUTHOR]: 1_700_000_000 },
+      }).lastSynced,
+    ).toEqual({ [AUTHOR]: 1_700_000_000 });
+    expect(() =>
+      parseSyncState({ version: 1, cursors: {}, lastSynced: { [AUTHOR]: -1 } }),
+    ).toThrow("lastSynced");
   });
 });
 

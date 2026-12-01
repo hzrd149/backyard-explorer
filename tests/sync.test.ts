@@ -6,10 +6,10 @@ import { describe, expect, it } from "vitest";
 import { defaultSyncConfig } from "../src/services/SyncConfig";
 import {
   advanceCursor,
+  authorRelays,
   incompleteBoundary,
+  orderAuthors,
   planInventory,
-  planBatches,
-  planRelayTasks,
   runLoader,
   shouldPublishEvent,
 } from "../src/services/SyncEngine";
@@ -193,77 +193,37 @@ describe("runLoader", () => {
   });
 });
 
-describe("planBatches", () => {
-  it("groups authors by cursor age and keeps each author's inclusive resume point", () => {
-    const now = 1_000_000_000;
-    const day = 24 * 60 * 60;
-    const cursors: Record<string, number | null> = {
-      a: now - 60,
-      b: now - 3600,
-      c: now - 3 * day,
-      d: now - 400 * day,
-      e: null,
-      f: now - 500 * day,
-    };
-    const authors = Object.keys(cursors).map((pubkey) => ({ pubkey }));
-    const batches = planBatches(authors, (pubkey) => cursors[pubkey], 10, now);
-
-    expect(
-      batches.map((b) => [b.since, b.authors.map((a) => a.pubkey)]),
-    ).toEqual([
-      [now - 3600, ["a", "b"]],
-      [now - 3 * day, ["c"]],
-      [now - 500 * day, ["d", "f"]],
-      [null, ["e"]],
-    ]);
-    for (const batch of batches) {
-      for (const author of batch.authors) {
-        const cursor = cursors[author.pubkey];
-        if (cursor !== null) expect(batch.since! <= cursor).toBe(true);
-      }
-    }
-  });
-
-  it("splits large cohorts into batches", () => {
-    const authors = Array.from({ length: 5 }, (_, i) => ({
-      pubkey: String(i),
-    }));
-    const batches = planBatches(authors, () => null, 2);
-    expect(batches.map((b) => b.authors.length)).toEqual([2, 2, 1]);
+describe("orderAuthors", () => {
+  it("puts never-synced authors first, then the least recently synced", () => {
+    const authors = ["a", "b", "c", "d"].map((pubkey) => ({ pubkey }));
+    const order = orderAuthors(authors, { a: 300, b: 100, d: 200 });
+    expect(order.map((author) => author.pubkey)).toEqual(["c", "b", "d", "a"]);
   });
 });
 
-describe("planRelayTasks", () => {
-  it("groups authors by relay and always adds extra relays", () => {
-    const outboxes = new Map([
-      ["a", ["wss://shared.example/", "wss://a.example/"]],
-      ["b", ["wss://shared.example"]],
-      ["c", []],
-    ]);
-    const tasks = planRelayTasks(outboxes, ["wss://extra.example"], {
-      maxConnections: null,
-      maxRelaysPerUser: null,
-    });
-    expect(tasks.map((t) => [t.relay, t.authors])).toEqual([
-      ["wss://extra.example/", ["a", "b", "c"]],
-      ["wss://shared.example/", ["a", "b"]],
-      ["wss://a.example/", ["a"]],
+describe("authorRelays", () => {
+  it("adds extra relays to the author's outboxes once each", () => {
+    expect(
+      authorRelays(
+        ["wss://a.example/", "wss://shared.example"],
+        ["wss://shared.example/", "wss://extra.example"],
+        null,
+      ),
+    ).toEqual([
+      "wss://a.example/",
+      "wss://shared.example/",
+      "wss://extra.example/",
     ]);
   });
 
-  it("narrows outboxes with optimal relay selection but keeps extra relays", () => {
-    const outboxes = new Map([
-      ["a", ["wss://shared.example", "wss://a.example"]],
-      ["b", ["wss://shared.example", "wss://b.example"]],
-    ]);
-    const tasks = planRelayTasks(outboxes, ["wss://extra.example"], {
-      maxConnections: null,
-      maxRelaysPerUser: 1,
-    });
-    expect(tasks.map((t) => [t.relay, t.authors])).toEqual([
-      ["wss://extra.example/", ["a", "b"]],
-      ["wss://shared.example/", ["a", "b"]],
-    ]);
+  it("caps the outboxes but always keeps extra relays", () => {
+    expect(
+      authorRelays(
+        ["wss://a.example", "wss://b.example"],
+        ["wss://extra.example"],
+        1,
+      ),
+    ).toEqual(["wss://a.example/", "wss://extra.example/"]);
   });
 });
 

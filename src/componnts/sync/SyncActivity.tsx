@@ -10,8 +10,8 @@ import type { SyncRelayStatus } from "applesauce-loaders/loaders";
 import UserAvatar from "../UserAvatar";
 import UserName from "../UserName";
 import {
+  type CurrentAuthor,
   type MediaProgress,
-  type RelayProgress,
   startSync,
   syncStore,
 } from "../../services/SyncController";
@@ -91,10 +91,7 @@ export default function SyncActivity(props: {
       <AutoSyncStatus now={now()} onOpenSettings={props.onOpenSettings} />
       <SyncOnce />
 
-      <Show when={run()?.batches.length}>
-        <Batches />
-      </Show>
-      <Show when={run() && Object.keys(run()!.relays).length}>
+      <Show when={run()?.running && Object.keys(run()!.relays).length}>
         <Relays />
       </Show>
       <Authors />
@@ -168,11 +165,6 @@ const PHASES = {
 
 function CurrentRun(props: { now: number }) {
   const run = () => syncStore.run!;
-  const doneBatches = () =>
-    run().batches.filter((batch) => batch.phase === "done").length;
-  const relays = createMemo(() => Object.values(run().relays));
-  const relaysDone = () =>
-    relays().filter((relay) => isFinished(relay.status)).length;
 
   return (
     <Card
@@ -204,15 +196,18 @@ function CurrentRun(props: { now: number }) {
             </span>
           </div>
           <Show
-            when={run().batches.length}
+            when={run().authors}
             fallback={<progress class="progress w-full" />}
           >
             <progress
               class="progress progress-primary w-full"
-              value={doneBatches()}
-              max={run().batches.length}
-              aria-label="Batches finished"
+              value={run().done}
+              max={run().authors}
+              aria-label="Authors finished"
             />
+          </Show>
+          <Show when={run().current}>
+            {(current) => <CurrentAuthorLine author={current()} />}
           </Show>
         </div>
       </Show>
@@ -221,12 +216,11 @@ function CurrentRun(props: { now: number }) {
       </Show>
       <Stats
         items={[
-          ["Authors", run().authors.toLocaleString()],
-          ["Events imported", run().imported.toLocaleString()],
           [
-            "Relays done",
-            `${relaysDone().toLocaleString()} / ${relays().length.toLocaleString()}`,
+            "Authors done",
+            `${run().done.toLocaleString()} / ${run().authors.toLocaleString()}`,
           ],
+          ["Events imported", run().imported.toLocaleString()],
           ["Publish failures", run().publishFailures.toLocaleString()],
         ]}
       />
@@ -345,63 +339,37 @@ function SyncOnce() {
   );
 }
 
-const BATCH_PHASES = {
-  pending: "Waiting",
+const AUTHOR_PHASES = {
   discovering: "Finding relays",
-  inventory: "Checking local relay",
+  inventory: "Checking local relays",
   syncing: "Syncing",
-  done: "Done",
 };
 
-function Batches() {
+/** Who is syncing now and how far along they are */
+function CurrentAuthorLine(props: { author: CurrentAuthor }) {
   return (
-    <Card title="Batches">
-      <p class="text-sm text-base-content/70">
-        Authors are grouped by when they last synced, so recent ones finish
-        first.
-      </p>
-      <ul class="divide-y divide-base-300">
-        <For each={syncStore.run!.batches}>
-          {(batch, index) => (
-            <li class="flex flex-wrap items-center justify-between gap-2 py-2">
-              <span>
-                <span class="font-medium">Batch {index() + 1}</span>
-                <span class="text-base-content/70">
-                  {" "}
-                  · {formatCount(batch.authors, "author")} ·{" "}
-                  {batch.since === null
-                    ? "full history"
-                    : `since ${formatRelative(batch.since * 1000)}`}
-                  <Show when={batch.relays !== undefined}>
-                    {" "}
-                    · {formatCount(batch.relays!, "relay")}
-                  </Show>
-                </span>
-              </span>
-              <span
-                class="badge"
-                classList={{
-                  "badge-success": batch.phase === "done",
-                  "badge-info":
-                    batch.phase !== "done" && batch.phase !== "pending",
-                }}
-              >
-                {BATCH_PHASES[batch.phase]}
-              </span>
-            </li>
-          )}
-        </For>
-      </ul>
-    </Card>
-  );
-}
-
-function isFinished(status: SyncRelayStatus): boolean {
-  return (
-    status.state === "complete" ||
-    status.state === "incomplete" ||
-    status.state === "error" ||
-    status.state === "skipped"
+    <div class="flex items-center gap-3 rounded-box bg-base-200 p-3">
+      <UserAvatar pubkey={props.author.pubkey} size="sm" />
+      <div class="min-w-0 flex-1">
+        <UserName pubkey={props.author.pubkey} class="font-medium" />
+        <div class="text-sm text-base-content/70">
+          {props.author.since === null
+            ? "Full history"
+            : `Since ${formatRelative(props.author.since * 1000)}`}
+          <Show when={props.author.relays !== undefined}>
+            {" "}
+            · {formatCount(props.author.relays!, "relay")}
+          </Show>
+          <Show when={props.author.existing !== undefined}>
+            {" "}
+            · {formatCount(props.author.existing!, "event")} already local
+          </Show>
+        </div>
+      </div>
+      <span class="badge badge-info whitespace-nowrap">
+        {AUTHOR_PHASES[props.author.phase]}
+      </span>
+    </div>
   );
 }
 
@@ -419,13 +387,12 @@ function Relays() {
   const rows = createMemo(() =>
     Object.values(syncStore.run!.relays).sort(
       (a, b) =>
-        RELAY_ORDER[a.status.state] - RELAY_ORDER[b.status.state] ||
-        b.status.count - a.status.count,
+        RELAY_ORDER[a.state] - RELAY_ORDER[b.state] || b.count - a.count,
     ),
   );
 
   return (
-    <Card title="Relays">
+    <Card title="Relays for this author">
       <div class="overflow-x-auto">
         <table class="table">
           <thead>
@@ -434,7 +401,6 @@ function Relays() {
               <th>Method</th>
               <th>State</th>
               <th class="text-right">Events</th>
-              <th class="text-right">Authors</th>
             </tr>
           </thead>
           <tbody>
@@ -446,8 +412,8 @@ function Relays() {
   );
 }
 
-function RelayRow(props: { row: RelayProgress }) {
-  const status = () => props.row.status;
+function RelayRow(props: { row: SyncRelayStatus }) {
+  const status = () => props.row;
   return (
     <tr>
       <td class="max-w-xs">
@@ -494,9 +460,6 @@ function RelayRow(props: { row: RelayProgress }) {
         </span>
       </td>
       <td class="text-right tabular-nums">{status().count.toLocaleString()}</td>
-      <td class="text-right tabular-nums">
-        {props.row.authors.toLocaleString()}
-      </td>
     </tr>
   );
 }
