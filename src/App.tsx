@@ -7,6 +7,7 @@ import {
   on,
   Show,
   untrack,
+  lazy,
 } from "solid-js";
 import type { ProfilePointer } from "nostr-tools/nip19";
 import SearchBar from "./componnts/SearchBar";
@@ -24,9 +25,30 @@ import {
   searchFeed,
   searchProfiles,
 } from "./services/SearchService";
-import { useSearchQuery, useSettingsRoute } from "./services/URLState";
+import {
+  useSearchQuery,
+  useSettingsRoute,
+  useSyncRoute,
+} from "./services/URLState";
 import { stripViewTokens } from "./services/DisplayService";
 import type { TimelineFeed } from "./services/TimelineFeed";
+
+// The sync dashboard brings its own relay pool, so it loads on first use
+const SyncDashboard = lazy(() => import("./componnts/sync/SyncDashboard"));
+
+/** Starts automatic syncing at launch when it is turned on */
+function startAutoSync() {
+  try {
+    const stored = JSON.parse(localStorage.getItem("sync-config") ?? "null");
+    if (!stored?.autoSyncMinutes) return;
+  } catch {
+    return;
+  }
+  import("./services/SyncController").then(
+    ({ scheduleAutoSync }) => scheduleAutoSync(),
+    (error) => console.error("Failed to start automatic sync", error),
+  );
+}
 
 function App() {
   const [feed, setFeed] = createSignal<TimelineFeed | null>(null);
@@ -41,6 +63,12 @@ function App() {
   const { query, updateQuery } = useSearchQuery();
   const settings = useSettingsRoute();
   const settingsOpen = () => settings.section() !== undefined;
+  const sync = useSyncRoute();
+  const syncOpen = () => sync.section() !== undefined;
+  /** A full-page view covers the search page */
+  const coverOpen = () => settingsOpen() || syncOpen();
+
+  onMount(startAutoSync);
 
   onMount(async () => {
     const supported = await isSearchSupported();
@@ -144,14 +172,42 @@ function App() {
           backTo={settings.backTo}
         />
       </Show>
+      <Show when={syncOpen() && !settingsOpen()}>
+        <SyncDashboard
+          section={sync.section() ?? ""}
+          open={sync.open}
+          backTo={sync.backTo}
+        />
+      </Show>
 
       <div
         class="min-h-screen bg-base-200"
-        inert={settingsOpen()}
-        aria-hidden={settingsOpen() ? "true" : undefined}
+        inert={coverOpen()}
+        aria-hidden={coverOpen() ? "true" : undefined}
       >
-        {/* Settings Button - Fixed Position */}
-        <div class="fixed top-4 right-4 z-50">
+        {/* Sync and Settings Buttons - Fixed Position */}
+        <div class="fixed top-4 right-4 z-50 flex gap-1">
+          <button
+            class="btn btn-circle btn-ghost"
+            onClick={() => sync.open()}
+            title="Sync"
+            aria-label="Sync"
+          >
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              class="h-6 w-6"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+            >
+              <path
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-width="2"
+                d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
+              />
+            </svg>
+          </button>
           <button
             class="btn btn-circle btn-ghost"
             onClick={() => settings.open()}

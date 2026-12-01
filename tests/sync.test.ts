@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { defaultSyncConfig } from "../src/services/SyncConfig";
 import {
   advanceCursor,
+  incompleteBoundary,
   planBatches,
   planRelayTasks,
   runLoader,
@@ -262,5 +263,32 @@ describe("planRelayTasks", () => {
       ["wss://extra.example/", ["a", "b"]],
       ["wss://shared.example/", ["a", "b"]],
     ]);
+  });
+});
+
+describe("incompleteBoundary", () => {
+  it("reports the earliest second a relay couldn't page through", () => {
+    const relay = (incomplete?: number) => ({
+      relay: "wss://r.example/",
+      state: incomplete ? ("incomplete" as const) : ("complete" as const),
+      count: 0,
+      ...(incomplete && {
+        incomplete: { reason: "boundary" as const, timestamp: incomplete },
+      }),
+    });
+    expect(
+      incompleteBoundary({
+        relays: { a: relay(), b: relay(300), c: relay(200) },
+        loaded: 0,
+        done: true,
+      }),
+    ).toBe(200);
+    expect(
+      incompleteBoundary({ relays: { a: relay() }, loaded: 0, done: true }),
+    ).toBe(undefined);
+  });
+
+  it("holds the cursor at the boundary like a failed publication", () => {
+    expect(advanceCursor(100, [120, 400], [200])).toBe(200);
   });
 });

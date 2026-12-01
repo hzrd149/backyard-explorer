@@ -75,26 +75,44 @@ export class URLStateManager {
    * the settings page is open without a category (`?settings`)
    */
   getSettingsSection(): string | undefined {
-    const section = new URLSearchParams(window.location.search).get(
-      SETTINGS_PARAM,
-    );
-    return section ?? undefined;
+    return this.getPageSection(SETTINGS_PARAM);
   }
 
-  /**
-   * Open settings at a category ("" for none), or close them with undefined.
-   * Pushed entries are marked so the back button can return with history.back()
-   * and leave the browser history as if the browser's own back was used
-   */
+  /** Open settings at a category ("" for none), or close them with undefined */
   setSettingsSection(
     section: string | undefined,
     mode: "push" | "replace" = "push",
   ): void {
+    this.setPageSection(SETTINGS_PARAM, section, mode);
+  }
+
+  /**
+   * The section of a full-page view kept in a query parameter: undefined when
+   * the view is closed, "" when it is open without a section (`?settings`)
+   */
+  getPageSection(param: string): string | undefined {
+    const section = new URLSearchParams(window.location.search).get(param);
+    return section ?? undefined;
+  }
+
+  /**
+   * Open a full-page view at a section ("" for none), or close it with
+   * undefined. Pushed entries are marked so the back button can return with
+   * history.back() and leave the browser history as if the browser's own back
+   * was used
+   */
+  setPageSection(
+    param: string,
+    section: string | undefined,
+    mode: "push" | "replace" = "push",
+  ): void {
     const url = new URL(window.location.href);
-    if (section === undefined) url.searchParams.delete(SETTINGS_PARAM);
-    else url.searchParams.set(SETTINGS_PARAM, section);
+    if (section === undefined) url.searchParams.delete(param);
+    else url.searchParams.set(param, section);
     // `?settings=` reads better as `?settings`
-    const href = url.toString().replace(/([?&]settings)=(?=&|#|$)/, "$1");
+    const href = url
+      .toString()
+      .replace(new RegExp(`([?&]${param})=(?=&|#|$)`), "$1");
 
     if (mode === "push")
       window.history.pushState({ [IN_APP_STATE]: true }, "", href);
@@ -104,13 +122,14 @@ export class URLStateManager {
   }
 
   /** Go back within the app, or replace the entry when there is nowhere to go */
-  backTo(section: string | undefined): void {
+  backTo(section: string | undefined, param = SETTINGS_PARAM): void {
     if (window.history.state?.[IN_APP_STATE]) window.history.back();
-    else this.setSettingsSection(section, "replace");
+    else this.setPageSection(param, section, "replace");
   }
 }
 
 const SETTINGS_PARAM = "settings";
+const SYNC_PARAM = "sync";
 /** History state flag marking an entry pushed by the app on top of another */
 const IN_APP_STATE = "backyardInApp";
 
@@ -147,24 +166,34 @@ export function useSearchQuery() {
   };
 }
 
-// Hook for the open settings category, synchronized with the URL
-export function useSettingsRoute() {
+// Hook for a full-page view whose section is kept in a query parameter
+function usePageRoute(param: string) {
   const urlManager = URLStateManager.getInstance();
-  const [section, setSection] = createSignal(urlManager.getSettingsSection());
+  const [section, setSection] = createSignal(urlManager.getPageSection(param));
 
   createEffect(() => {
     const unsubscribe = urlManager.subscribe(() => {
-      setSection(urlManager.getSettingsSection());
+      setSection(urlManager.getPageSection(param));
     });
     onCleanup(unsubscribe);
   });
 
   return {
-    /** undefined when closed, "" when open without a category */
+    /** undefined when closed, "" when open without a section */
     section,
     open: (section = "", mode: "push" | "replace" = "push") =>
-      urlManager.setSettingsSection(section, mode),
-    close: () => urlManager.setSettingsSection(undefined),
-    backTo: (section: string | undefined) => urlManager.backTo(section),
+      urlManager.setPageSection(param, section, mode),
+    close: () => urlManager.setPageSection(param, undefined),
+    backTo: (section: string | undefined) => urlManager.backTo(section, param),
   };
+}
+
+// Hook for the open settings category, synchronized with the URL
+export function useSettingsRoute() {
+  return usePageRoute(SETTINGS_PARAM);
+}
+
+// Hook for the open sync dashboard tab (`?sync=sources`), synchronized with the URL
+export function useSyncRoute() {
+  return usePageRoute(SYNC_PARAM);
 }

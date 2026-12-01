@@ -179,6 +179,19 @@ function relayErrors(status: SyncLoaderStatus): string[] {
     );
 }
 
+/**
+ * The second a relay couldn't page through completely, because more events
+ * share it than one page holds. Only paginated REQ loads report this.
+ */
+export function incompleteBoundary(
+  status: SyncLoaderStatus,
+): number | undefined {
+  const boundaries = Object.values(status.relays).flatMap((relay) =>
+    relay.incomplete ? [relay.incomplete.timestamp] : [],
+  );
+  return boundaries.length ? Math.min(...boundaries) : undefined;
+}
+
 function loadRequest(config: SyncAppConfig, relays: string[], filter: Filter) {
   return {
     relays,
@@ -524,6 +537,16 @@ async function syncBatch(
               log(describeTask(output.task, output.status));
               for (const error of relayErrors(output.status))
                 fail(output.task.authors, error);
+              const gap = incompleteBoundary(output.status);
+              if (gap !== undefined) {
+                // Events in that second may be missing, so no cursor may pass it
+                const error = `${output.task.relay}: events at ${new Date(gap * 1000).toISOString()} may be missing; raise the page size`;
+                for (const pubkey of output.task.authors) {
+                  const author = progress.get(pubkey)!;
+                  author.errors.push(error);
+                  author.failed.push(gap);
+                }
+              }
               return;
             }
             const { event } = output;
