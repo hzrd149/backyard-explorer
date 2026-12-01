@@ -1,0 +1,161 @@
+import { createSignal, Show } from "solid-js";
+import type { SetStoreFunction } from "solid-js/store";
+import {
+  blobPinsToCsv,
+  clearBlobPins,
+  listBlobPins,
+  parseBlobPinsCsv,
+  saveBlobPins,
+} from "../../services/BlobPins";
+import type { SettingsDraft } from "./SettingsDraft";
+import { Field, SettingsGroup, ToggleField } from "./SettingsFields";
+
+export default function MediaSettings(props: {
+  draft: SettingsDraft;
+  setDraft: SetStoreFunction<SettingsDraft>;
+}) {
+  const [pinCount, setPinCount] = createSignal(listBlobPins().length);
+  const [pinMessage, setPinMessage] = createSignal<string>();
+
+  const exportPins = () => {
+    const blob = new Blob([blobPinsToCsv(listBlobPins())], {
+      type: "text/csv",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `media-pins-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+  };
+
+  const importPins = async (file: File) => {
+    try {
+      const { pins, skipped } = parseBlobPinsCsv(await file.text());
+      await saveBlobPins(pins);
+      setPinCount(listBlobPins().length);
+      const lines =
+        skipped.length > 5
+          ? `${skipped.slice(0, 5).join(", ")}, …`
+          : skipped.join(", ");
+      setPinMessage(
+        `Imported ${pins.length} ${pins.length === 1 ? "pin" : "pins"}` +
+          (skipped.length
+            ? `, skipped ${skipped.length} invalid ${skipped.length === 1 ? "row" : "rows"} (line ${lines})`
+            : ""),
+      );
+    } catch (error) {
+      setPinMessage(
+        `Couldn't import ${file.name}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  };
+
+  const forgetPins = async () => {
+    if (!confirm("Forget every media URL pinned to a hash?")) return;
+    await clearBlobPins();
+    setPinCount(listBlobPins().length);
+    setPinMessage(undefined);
+  };
+
+  return (
+    <>
+      <SettingsGroup
+        title="Blossom proxy"
+        description="A Blossom server that caches media files by hash, so media keeps loading after its original server goes away."
+      >
+        <Field
+          label="Proxy URL"
+          optional
+          hint="A server on localhost:24242 is detected automatically."
+        >
+          <input
+            type="text"
+            placeholder="http://localhost:24242"
+            class="input input-bordered w-full"
+            value={props.draft.blossomProxy}
+            onInput={(e) =>
+              props.setDraft("blossomProxy", e.currentTarget.value)
+            }
+          />
+        </Field>
+      </SettingsGroup>
+
+      <SettingsGroup
+        title="Media pins"
+        description="Media URLs are pinned to the hash of the file they served, so a changed file is noticed instead of shown."
+      >
+        <ToggleField
+          label="Pin media without hashes"
+          checked={props.draft.autoPinMedia}
+          onChange={(checked) => props.setDraft("autoPinMedia", checked)}
+        >
+          The first time media without a hash loads, its hash is pinned to its
+          URL and the file is cached by the Blossom proxy, like trusting an SSH
+          host key on first use. Media whose hash doesn't match can be trusted
+          and pinned from its error placeholder.
+        </ToggleField>
+        <ToggleField
+          label="Trust media that loads successfully"
+          checked={props.draft.autoTrustMedia}
+          onChange={(checked) => props.setDraft("autoTrustMedia", checked)}
+        >
+          When a file doesn't match its hash but its server answered without an
+          error, pin and cache it without asking. Web pages served in place of a
+          file are never pinned, and a pinned file that changes always asks.
+        </ToggleField>
+      </SettingsGroup>
+
+      <SettingsGroup
+        title="Pinned media"
+        description={
+          <>
+            {pinCount()} pinned {pinCount() === 1 ? "URL" : "URLs"}. These
+            actions take effect immediately.
+          </>
+        }
+      >
+        <div class="flex flex-wrap gap-3">
+          <button
+            type="button"
+            class="btn"
+            disabled={pinCount() === 0}
+            onClick={exportPins}
+            title="Download the pins as a CSV of URL hashes and file hashes"
+          >
+            Export CSV
+          </button>
+          <label
+            class="btn"
+            title="Trust the pins in a CSV exported from this or another app"
+          >
+            Import CSV
+            <input
+              type="file"
+              accept=".csv,text/csv"
+              class="hidden"
+              onChange={(e) => {
+                const file = e.currentTarget.files?.[0];
+                e.currentTarget.value = "";
+                if (file) void importPins(file);
+              }}
+            />
+          </label>
+          <button
+            type="button"
+            class="btn btn-error btn-outline"
+            disabled={pinCount() === 0}
+            onClick={forgetPins}
+          >
+            Forget all pins
+          </button>
+        </div>
+        <Show when={pinMessage()}>
+          <div class="text-sm text-base-content/70" role="status">
+            {pinMessage()}
+          </div>
+        </Show>
+      </SettingsGroup>
+    </>
+  );
+}

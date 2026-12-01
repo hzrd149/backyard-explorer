@@ -69,7 +69,50 @@ export class URLStateManager {
   clearSearchQuery(): void {
     this.setSearchQuery("");
   }
+
+  /**
+   * The open settings category: undefined when settings are closed, "" when
+   * the settings page is open without a category (`?settings`)
+   */
+  getSettingsSection(): string | undefined {
+    const section = new URLSearchParams(window.location.search).get(
+      SETTINGS_PARAM,
+    );
+    return section ?? undefined;
+  }
+
+  /**
+   * Open settings at a category ("" for none), or close them with undefined.
+   * Pushed entries are marked so the back button can return with history.back()
+   * and leave the browser history as if the browser's own back was used
+   */
+  setSettingsSection(
+    section: string | undefined,
+    mode: "push" | "replace" = "push",
+  ): void {
+    const url = new URL(window.location.href);
+    if (section === undefined) url.searchParams.delete(SETTINGS_PARAM);
+    else url.searchParams.set(SETTINGS_PARAM, section);
+    // `?settings=` reads better as `?settings`
+    const href = url.toString().replace(/([?&]settings)=(?=&|#|$)/, "$1");
+
+    if (mode === "push")
+      window.history.pushState({ [IN_APP_STATE]: true }, "", href);
+    else window.history.replaceState(window.history.state, "", href);
+
+    this.listeners.forEach((listener) => listener());
+  }
+
+  /** Go back within the app, or replace the entry when there is nowhere to go */
+  backTo(section: string | undefined): void {
+    if (window.history.state?.[IN_APP_STATE]) window.history.back();
+    else this.setSettingsSection(section, "replace");
+  }
 }
+
+const SETTINGS_PARAM = "settings";
+/** History state flag marking an entry pushed by the app on top of another */
+const IN_APP_STATE = "backyardInApp";
 
 // Hook for managing search query state with URL synchronization
 export function useSearchQuery() {
@@ -101,5 +144,27 @@ export function useSearchQuery() {
     query,
     updateQuery,
     clearQuery,
+  };
+}
+
+// Hook for the open settings category, synchronized with the URL
+export function useSettingsRoute() {
+  const urlManager = URLStateManager.getInstance();
+  const [section, setSection] = createSignal(urlManager.getSettingsSection());
+
+  createEffect(() => {
+    const unsubscribe = urlManager.subscribe(() => {
+      setSection(urlManager.getSettingsSection());
+    });
+    onCleanup(unsubscribe);
+  });
+
+  return {
+    /** undefined when closed, "" when open without a category */
+    section,
+    open: (section = "", mode: "push" | "replace" = "push") =>
+      urlManager.setSettingsSection(section, mode),
+    close: () => urlManager.setSettingsSection(undefined),
+    backTo: (section: string | undefined) => urlManager.backTo(section),
   };
 }

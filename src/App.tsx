@@ -13,7 +13,7 @@ import SearchBar from "./componnts/SearchBar";
 import ResultsDisplay from "./componnts/displays/ResultsDisplay";
 import SearchWarning from "./componnts/SearchWarning";
 import ProfileLookupResults from "./componnts/ProfileLookupResults";
-import ConfigModal from "./componnts/ConfigModal";
+import SettingsView from "./componnts/settings/SettingsView";
 import Lightbox from "./componnts/Lightbox";
 import EventDetails from "./componnts/EventDetails";
 import { SearchProvider } from "./context/SearchContext";
@@ -24,7 +24,7 @@ import {
   searchFeed,
   searchProfiles,
 } from "./services/SearchService";
-import { useSearchQuery } from "./services/URLState";
+import { useSearchQuery, useSettingsRoute } from "./services/URLState";
 import { stripViewTokens } from "./services/DisplayService";
 import type { TimelineFeed } from "./services/TimelineFeed";
 
@@ -36,10 +36,11 @@ function App() {
     null,
   );
   const [error, setError] = createSignal<string | null>(null);
-  const [isConfigModalOpen, setIsConfigModalOpen] = createSignal(false);
 
   // Use URL state as source of truth for search query
   const { query, updateQuery } = useSearchQuery();
+  const settings = useSettingsRoute();
+  const settingsOpen = () => settings.section() !== undefined;
 
   onMount(async () => {
     const supported = await isSearchSupported();
@@ -135,12 +136,25 @@ function App() {
 
   return (
     <SearchProvider updateSearch={handleSearch}>
-      <div class="min-h-screen bg-base-200">
+      {/* Settings cover the search page, which keeps its results and scroll */}
+      <Show when={settingsOpen()}>
+        <SettingsView
+          section={settings.section() ?? ""}
+          open={settings.open}
+          backTo={settings.backTo}
+        />
+      </Show>
+
+      <div
+        class="min-h-screen bg-base-200"
+        inert={settingsOpen()}
+        aria-hidden={settingsOpen() ? "true" : undefined}
+      >
         {/* Settings Button - Fixed Position */}
         <div class="fixed top-4 right-4 z-50">
           <button
             class="btn btn-circle btn-ghost"
-            onClick={() => setIsConfigModalOpen(true)}
+            onClick={() => settings.open()}
             title="Settings"
           >
             <svg
@@ -165,12 +179,6 @@ function App() {
             </svg>
           </button>
         </div>
-
-        {/* Config Modal */}
-        <ConfigModal
-          isOpen={isConfigModalOpen()}
-          onClose={() => setIsConfigModalOpen(false)}
-        />
 
         <div class="container mx-auto px-4 py-8">
           {!hasQuery() ? (
