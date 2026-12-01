@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { nip19 } from "nostr-tools";
+import {
+  naddrEncode,
+  neventEncode,
+  noteEncode,
+  npubEncode,
+} from "applesauce-core/helpers";
 import fixtures from "./fixtures/ants-queries.json";
 import { searchExamples } from "../src/examples";
 import {
@@ -119,7 +124,7 @@ describe("fields", () => {
 
   it("maps generic tags, mentions and event references", () => {
     const [filter] = filtersOf(
-      `tag:d=my-article mentions:${nip19.npubEncode(PUBKEY)} e:${nip19.noteEncode(EVENT)}`,
+      `tag:d=my-article mentions:${npubEncode(PUBKEY)} e:${noteEncode(EVENT)}`,
     );
     expect(filter["#d"]).toEqual(["my-article"]);
     expect(filter["#p"]).toEqual([PUBKEY]);
@@ -127,7 +132,7 @@ describe("fields", () => {
   });
 
   it("decodes npub authors and intersects by: clauses", () => {
-    const npub = nip19.npubEncode(PUBKEY);
+    const npub = npubEncode(PUBKEY);
     expect(filtersOf(`by:${npub}`)[0].authors).toEqual([PUBKEY]);
     expect(filtersOf(`by:${PUBKEY},${OTHER} by:${npub}`)[0].authors).toEqual([
       PUBKEY,
@@ -195,15 +200,13 @@ describe("dates", () => {
 
 describe("identifiers", () => {
   it("looks up events by note, nevent and hex id", () => {
-    expect(filtersOf(nip19.noteEncode(EVENT))[0].ids).toEqual([EVENT]);
-    expect(filtersOf(nip19.neventEncode({ id: EVENT }))[0].ids).toEqual([
-      EVENT,
-    ]);
+    expect(filtersOf(noteEncode(EVENT))[0].ids).toEqual([EVENT]);
+    expect(filtersOf(neventEncode({ id: EVENT }))[0].ids).toEqual([EVENT]);
     expect(filtersOf(EVENT)[0].ids).toEqual([EVENT]);
   });
 
   it("looks up addresses by naddr", () => {
-    const naddr = nip19.naddrEncode({
+    const naddr = naddrEncode({
       kind: 30023,
       pubkey: PUBKEY,
       identifier: "hello",
@@ -217,7 +220,7 @@ describe("identifiers", () => {
   });
 
   it("pulls identifiers out of links", () => {
-    const npub = nip19.npubEncode(PUBKEY);
+    const npub = npubEncode(PUBKEY);
     expect(filtersOf(`https://njump.me/${npub}`)[0].authors).toEqual([PUBKEY]);
     expect(filtersOf("https://example.com/page")[0].search).toBe(
       "https://example.com/page",

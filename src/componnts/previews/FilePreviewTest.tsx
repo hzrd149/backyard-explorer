@@ -1,4 +1,4 @@
-import type { NostrEvent } from "nostr-tools";
+import type { NostrEvent } from "applesauce-core/helpers";
 import { For } from "solid-js";
 import FileMetadataCard from "../events/FileMetadataCard";
 

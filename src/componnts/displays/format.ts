@@ -1,5 +1,5 @@
-import type { NostrEvent } from "nostr-tools";
-import { naddrEncode, neventEncode } from "nostr-tools/nip19";
+import type { NostrEvent } from "applesauce-core/helpers";
+import { naddrEncode, neventEncode } from "applesauce-core/helpers";
 
 /** Human readable byte size */
 export function formatBytes(bytes: number): string {

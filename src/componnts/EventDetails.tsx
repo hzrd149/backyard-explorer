@@ -7,8 +7,8 @@ import {
   Show,
 } from "solid-js";
 import { Portal } from "solid-js/web";
-import type { NostrEvent } from "nostr-tools";
-import { nip19 } from "nostr-tools";
+import type { NostrEvent } from "applesauce-core/helpers";
+import { naddrEncode, neventEncode, npubEncode } from "applesauce-core/helpers";
 import { getThreadInfo, loadThreadRoot } from "../services/ThreadService";
 import { loadEvent } from "../services/Nostr";
 import { getEventBlobHashes, type BlobRef } from "../services/BlobHashes";
@@ -45,7 +45,7 @@ export function eventPointer(event: NostrEvent): {
     const identifier = event.tags.find((t) => t[0] === "d")?.[1] ?? "";
     return {
       route: "a",
-      value: nip19.naddrEncode({
+      value: naddrEncode({
         kind: event.kind,
         pubkey: event.pubkey,
         identifier,
@@ -54,7 +54,7 @@ export function eventPointer(event: NostrEvent): {
   }
   return {
     route: "e",
-    value: nip19.neventEncode({
+    value: neventEncode({
       id: event.id,
       author: event.pubkey,
       kind: event.kind,
@@ -254,9 +254,7 @@ export default function EventDetails() {
                   </button>
                   <button
                     class="btn btn-xs"
-                    onClick={() =>
-                      search(`by:${nip19.npubEncode(event.pubkey)}`)
-                    }
+                    onClick={() => search(`by:${npubEncode(event.pubkey)}`)}
                   >
                     More by author
                   </button>

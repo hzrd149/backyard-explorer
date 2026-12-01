@@ -1,4 +1,4 @@
-import { npubEncode } from "nostr-tools/nip19";
+import { npubEncode } from "applesauce-core/helpers";
 import { createMemo, createSignal, For, Show, type JSX } from "solid-js";
 import {
   getZapAmount,

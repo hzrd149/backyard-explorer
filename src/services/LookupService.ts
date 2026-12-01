@@ -9,8 +9,7 @@ import {
   OpenRanking,
   PrimalCache,
 } from "applesauce-extra";
-import type { NostrEvent } from "nostr-tools";
-import type { ProfilePointer } from "nostr-tools/nip19";
+import type { NostrEvent, ProfilePointer } from "applesauce-core/helpers";
 import {
   DEFAULT_NIP50_RELAY,
   DEFAULT_OPEN_RANKING_PROVIDER_URL,

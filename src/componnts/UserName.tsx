@@ -1,4 +1,4 @@
-import { npubEncode } from "nostr-tools/nip19";
+import { npubEncode } from "applesauce-core/helpers";
 import { useSearch } from "../context/SearchContext";
 import { getUser } from "../services/Nostr";
 import { use$ } from "../services/Reactive";

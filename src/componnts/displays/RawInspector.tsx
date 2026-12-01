@@ -1,5 +1,5 @@
 import { createSignal, For, Show } from "solid-js";
-import { neventEncode } from "nostr-tools/nip19";
+import { neventEncode } from "applesauce-core/helpers";
 import UserName from "../UserName";
 import CopyButton from "./CopyButton";
 import type { DisplayProps } from "./types";

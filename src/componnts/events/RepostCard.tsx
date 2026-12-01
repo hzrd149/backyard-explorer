@@ -1,4 +1,4 @@
-import type { NostrEvent } from "nostr-tools";
+import type { NostrEvent } from "applesauce-core/helpers";
 import { createSignal, onCleanup } from "solid-js";
 import { eventStore, LOAD_TIMEOUT } from "../../services/Nostr";
 import { use$ } from "../../services/Reactive";

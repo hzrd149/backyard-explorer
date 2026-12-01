@@ -1,5 +1,5 @@
-import type { Filter } from "nostr-tools";
-import { nip19 } from "nostr-tools";
+import type { Filter } from "applesauce-core/helpers";
+import { decodePointer } from "applesauce-core/helpers";
 import mime from "mime";
 import { parseDate } from "chrono-node";
 import {
@@ -704,7 +704,7 @@ export function decodeReference(text: string): Reference | undefined {
   if (!candidate) return undefined;
 
   try {
-    const decoded = nip19.decode(candidate.toLowerCase());
+    const decoded = decodePointer(candidate.toLowerCase());
     switch (decoded.type) {
       case "note":
         return { type: "event", id: decoded.data };

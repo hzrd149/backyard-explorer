@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { NostrEvent } from "nostr-tools";
-import type { Filter } from "applesauce-core/helpers";
+import type { NostrEvent, Filter } from "applesauce-core/helpers";
 import { firstValueFrom, filter as where } from "rxjs";
 import { createAscendingFeed } from "../src/services/AscendingFeed";
 import { planQuery, QueryError } from "../src/services/QueryPlanner";

@@ -1,4 +1,4 @@
-import type { NostrEvent } from "nostr-tools";
+import type { NostrEvent } from "applesauce-core/helpers";
 import ProfileCard from "./ProfileCard";
 import NoteCard from "./NoteCard";
 import ContactListCard from "./ContactListCard";

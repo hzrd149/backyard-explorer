@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { NostrEvent } from "nostr-tools";
-import { nip19 } from "nostr-tools";
+import type { NostrEvent } from "applesauce-core/helpers";
+import {
+  naddrEncode,
+  neventEncode,
+  nprofileEncode,
+  npubEncode,
+} from "applesauce-core/helpers";
 import { deepLink, routeToQuery } from "../src/services/DeepLinks";
 import { getEventBlobHashes } from "../src/services/BlobHashes";
 import { planQuery } from "../src/services/QueryPlanner";
@@ -14,21 +19,21 @@ const OTHER =
   "273b4069e7a36d13b80ca1e8a98276b24d91232958ce037acb4a5ed749433e85";
 
 describe("routeToQuery", () => {
-  const npub = nip19.npubEncode(PUBKEY);
+  const npub = npubEncode(PUBKEY);
 
   it("opens people as their events", () => {
     expect(routeToQuery(`#/p/${npub}`)).toBe(`by:${npub}`);
     expect(routeToQuery(`#/p/${PUBKEY}`)).toBe(`by:${npub}`);
-    expect(
-      routeToQuery(`#/p/${nip19.nprofileEncode({ pubkey: PUBKEY })}`),
-    ).toBe(`by:${npub}`);
+    expect(routeToQuery(`#/p/${nprofileEncode({ pubkey: PUBKEY })}`)).toBe(
+      `by:${npub}`,
+    );
   });
 
   it("opens events, addresses, hashtags and queries", () => {
-    const nevent = nip19.neventEncode({ id: EVENT });
+    const nevent = neventEncode({ id: EVENT });
     expect(routeToQuery(`#/e/${nevent}`)).toBe(nevent);
     expect(routeToQuery(`#/e/${EVENT}`)).toBe(EVENT);
-    const naddr = nip19.naddrEncode({
+    const naddr = naddrEncode({
       kind: 30023,
       pubkey: PUBKEY,
       identifier: "x",

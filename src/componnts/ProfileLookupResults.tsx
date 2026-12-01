@@ -1,5 +1,5 @@
 import { For, Show, createSignal, onCleanup } from "solid-js";
-import type { ProfilePointer } from "nostr-tools/nip19";
+import type { ProfilePointer } from "applesauce-core/helpers";
 import ProfileCard from "./events/ProfileCard";
 import { getUser, LOAD_TIMEOUT } from "../services/Nostr";
 import { use$ } from "../services/Reactive";

@@ -2,7 +2,7 @@
  * Client-side filters over results that are already loaded. They never change
  * what is fetched, so toggling them is instant and needs no network.
  */
-import type { NostrEvent } from "nostr-tools";
+import type { NostrEvent } from "applesauce-core/helpers";
 import { getThreadInfo } from "./ThreadService";
 import { KIND_NAMES } from "./QueryAssist";
 

@@ -1,5 +1,5 @@
-import type { NostrEvent } from "nostr-tools";
-import { naddrEncode } from "nostr-tools/nip19";
+import type { NostrEvent } from "applesauce-core/helpers";
+import { naddrEncode } from "applesauce-core/helpers";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Portal } from "solid-js/web";
 import {

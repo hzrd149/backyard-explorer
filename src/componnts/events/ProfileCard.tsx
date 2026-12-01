@@ -1,5 +1,5 @@
-import type { NostrEvent } from "nostr-tools";
-import { npubEncode } from "nostr-tools/nip19";
+import type { NostrEvent } from "applesauce-core/helpers";
+import { npubEncode } from "applesauce-core/helpers";
 import UserAvatar from "../UserAvatar";
 import UserName from "../UserName";
 

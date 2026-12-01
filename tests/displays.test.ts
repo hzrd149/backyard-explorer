@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { NostrEvent } from "nostr-tools";
+import type { NostrEvent } from "applesauce-core/helpers";
 import { decodeGeohash, getEventLocation } from "../src/services/Geohash";
 import { getThreadInfo } from "../src/services/ThreadService";
 import { defaultDisplayMode } from "../src/services/DisplayService";

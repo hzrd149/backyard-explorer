@@ -1,4 +1,4 @@
-import type { ProfilePointer } from "nostr-tools/nip19";
+import type { ProfilePointer } from "applesauce-core/helpers";
 import { planQuery, resolvePlan, tryPlanQuery } from "./QueryPlanner";
 import { getLookupProviders } from "./ConfigService";
 import { createTimelineFeed, type TimelineFeed } from "./TimelineFeed";

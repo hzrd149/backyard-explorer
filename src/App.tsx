@@ -9,7 +9,7 @@ import {
   untrack,
   lazy,
 } from "solid-js";
-import type { ProfilePointer } from "nostr-tools/nip19";
+import type { ProfilePointer } from "applesauce-core/helpers";
 import SearchBar from "./componnts/SearchBar";
 import ResultsDisplay from "./componnts/displays/ResultsDisplay";
 import SearchWarning from "./componnts/SearchWarning";

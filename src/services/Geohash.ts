@@ -1,4 +1,4 @@
-import type { NostrEvent } from "nostr-tools";
+import type { NostrEvent } from "applesauce-core/helpers";
 
 const BASE32 = "0123456789bcdefghjkmnpqrstuvwxyz";
 

@@ -8,7 +8,7 @@
  *   #/t/<hashtag>                  events with the hashtag
  *   #/q/<query>                    any query, URL encoded
  */
-import { nip19 } from "nostr-tools";
+import { npubEncode } from "applesauce-core/helpers";
 import { decodePubkey, decodeReference } from "./QueryPlanner";
 
 const ROUTE = /^#?\/?([eaptq])\/(.+)$/i;
@@ -37,7 +37,7 @@ export function routeToQuery(hash: string): string | undefined {
     }
     case "p": {
       const pubkey = decodePubkey(value);
-      return pubkey ? `by:${nip19.npubEncode(pubkey)}` : undefined;
+      return pubkey ? `by:${npubEncode(pubkey)}` : undefined;
     }
     case "t": {
       const tag = value.replace(/^#/, "");

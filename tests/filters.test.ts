@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { NostrEvent } from "nostr-tools";
+import type { NostrEvent } from "applesauce-core/helpers";
 import {
   applyResultFilters,
   DEFAULT_FILTER_SETTINGS,

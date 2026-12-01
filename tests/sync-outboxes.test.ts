@@ -1,4 +1,4 @@
-import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools";
+import { finalizeEvent, generateSecretKey, getPublicKey } from "applesauce-core/helpers";
 import { describe, expect, it } from "vitest";
 import { defaultSyncConfig } from "../src/services/SyncConfig";
 import { eventStore } from "../src/services/Nostr";

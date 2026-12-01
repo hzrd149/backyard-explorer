@@ -1,5 +1,4 @@
-import type { NostrEvent } from "nostr-tools";
-import type { Filter } from "applesauce-core/helpers";
+import type { NostrEvent, Filter } from "applesauce-core/helpers";
 import { BehaviorSubject } from "rxjs";
 import type { FeedState, TimelineFeed } from "./TimelineFeed";
 

@@ -1,5 +1,5 @@
 import { createMemo, For, Show } from "solid-js";
-import { neventEncode, naddrEncode } from "nostr-tools/nip19";
+import { neventEncode, naddrEncode } from "applesauce-core/helpers";
 import {
   getHighlightComment,
   getHighlightContext,
@@ -8,7 +8,7 @@ import {
   getHighlightSourceUrl,
   getHighlightText,
 } from "applesauce-common/helpers";
-import type { NostrEvent } from "nostr-tools";
+import type { NostrEvent } from "applesauce-core/helpers";
 import UserAvatar from "../UserAvatar";
 import UserName from "../UserName";
 import HiddenResultsNotice from "./HiddenResultsNotice";

@@ -1,6 +1,5 @@
-import type { NostrEvent } from "nostr-tools";
+import type { NostrEvent, Filter } from "applesauce-core/helpers";
 import { EventStore } from "applesauce-core";
-import type { Filter } from "applesauce-core/helpers";
 import {
   createTimelineLoader,
   type TimelineStatus,

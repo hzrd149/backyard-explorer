@@ -1,6 +1,5 @@
 import { createMemo, For, Show } from "solid-js";
-import { npubEncode } from "nostr-tools/nip19";
-import { getProfileContent } from "applesauce-core/helpers";
+import { npubEncode, getProfileContent } from "applesauce-core/helpers";
 import LazyImage from "../previews/LazyImage";
 import UserAvatar from "../UserAvatar";
 import HiddenResultsNotice from "./HiddenResultsNotice";
