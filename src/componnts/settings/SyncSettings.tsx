@@ -51,23 +51,6 @@ export default function SyncSettings(props: {
     }
   };
 
-  const importConfig = (file: File) =>
-    act(async () => {
-      const { importSyncConfig } = await controller();
-      importSyncConfig(await file.text());
-      // The form shows the options it was opened with, so reload them
-      sessionStorage.setItem("backyard-settings-saved", "1");
-      window.location.reload();
-      return "Imported";
-    });
-
-  const importCursors = (file: File) =>
-    act(async () => {
-      const { importSyncState } = await controller();
-      const advanced = importSyncState(await file.text());
-      return `Imported cursors: ${advanced} moved forward.`;
-    });
-
   return (
     <>
       <SettingsGroup
@@ -168,73 +151,10 @@ export default function SyncSettings(props: {
       </SettingsGroup>
 
       <SettingsGroup
-        title="nostr-sync CLI"
-        description={
-          <>
-            Import <code>nostr-sync.json</code> to bring over its sources and
-            options, and <code>nostr-sync.state.json</code> to continue from its
-            cursors. Exports work with the CLI too. These actions take effect
-            immediately.
-          </>
-        }
+        title="Sync progress"
+        description="Each person syncs from where their last sync left off. Forgetting this takes effect immediately."
       >
         <div class="flex flex-wrap gap-3">
-          <label class="btn">
-            Import config
-            <input
-              type="file"
-              accept=".json,application/json"
-              class="hidden"
-              onChange={(e) => {
-                const file = e.currentTarget.files?.[0];
-                e.currentTarget.value = "";
-                if (
-                  file &&
-                  confirm(
-                    "Replace your sync sources and options with this file? Unsaved settings are discarded and the app reloads.",
-                  )
-                )
-                  void importConfig(file);
-              }}
-            />
-          </label>
-          <label class="btn">
-            Import cursors
-            <input
-              type="file"
-              accept=".json,application/json"
-              class="hidden"
-              onChange={(e) => {
-                const file = e.currentTarget.files?.[0];
-                e.currentTarget.value = "";
-                if (file) void importCursors(file);
-              }}
-            />
-          </label>
-          <button
-            type="button"
-            class="btn"
-            onClick={() =>
-              void act(async () => {
-                (await controller()).exportSyncConfig();
-                return "Exported nostr-sync.json";
-              })
-            }
-          >
-            Export config
-          </button>
-          <button
-            type="button"
-            class="btn"
-            onClick={() =>
-              void act(async () => {
-                (await controller()).exportSyncState();
-                return "Exported nostr-sync.state.json";
-              })
-            }
-          >
-            Export cursors
-          </button>
           <button
             type="button"
             class="btn btn-error btn-outline"
@@ -249,11 +169,11 @@ export default function SyncSettings(props: {
                 const { clearSyncCursors, isSyncing } = await controller();
                 if (isSyncing()) throw new Error("Stop the running sync first");
                 clearSyncCursors();
-                return "Cursors cleared.";
+                return "Sync progress forgotten. The next sync loads full histories.";
               });
             }}
           >
-            Clear cursors
+            Forget sync progress
           </button>
         </div>
         <Show when={message()}>

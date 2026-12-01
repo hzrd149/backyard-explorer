@@ -62,23 +62,6 @@ describe("sync config", () => {
     expect(config.relayAuth).toBe(false);
   });
 
-  it("accepts a CLI nostr-sync.json, ignoring its destination and file paths", () => {
-    const { autoSyncMinutes: _a, relayAuth: _r, ...base } = defaultSyncConfig();
-    const cli = {
-      ...base,
-      destination: "wss://elsewhere.example",
-      stateFile: "nostr-sync.state.json",
-      pinsFile: "media-pins.csv",
-      sources: [{ type: "pubkey", pubkey: AUTHOR }],
-    };
-    const config = parseSyncConfig(cli);
-    expect(config.sources).toEqual([{ type: "pubkey", pubkey: AUTHOR }]);
-    expect(config.autoSyncMinutes).toBe(null);
-    expect(config.relayAuth).toBe(false);
-    expect("stateFile" in config).toBe(false);
-    expect("destination" in config).toBe(false);
-  });
-
   it("normalizes sources and rejects duplicate keys", () => {
     const config = defaultSyncConfig();
     config.sources = [{ type: "pubkey", pubkey: AUTHOR, label: " Alice " }];

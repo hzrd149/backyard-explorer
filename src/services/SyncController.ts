@@ -11,8 +11,6 @@ import {
   loadSyncConfig,
   loadSyncState,
   syncDestinations,
-  parseSyncConfig,
-  parseSyncState,
   saveSyncConfig,
   saveSyncState,
 } from "./SyncConfig";
@@ -642,84 +640,6 @@ export async function syncSource(key: string, full = false): Promise<void> {
   setStore("listMembers", key, pubkeys.length);
   if (pubkeys.length === 0) throw new Error("The list has no members");
   return startSync({ pubkeys, full });
-}
-
-// ---- CLI files ----
-
-function download(name: string, text: string, type: string): void {
-  const url = URL.createObjectURL(new Blob([text], { type }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = name;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 0);
-}
-
-/** Downloads the config as a `nostr-sync.json` the CLI can use */
-export function exportSyncConfig(): void {
-  const config = {
-    ...unwrap(store.config),
-    // The CLI copies to one relay; give it the first local relay
-    destination: runConfig(store.config).destinations[0],
-    stateFile: "nostr-sync.state.json",
-    pinsFile: "media-pins.csv",
-  };
-  download(
-    "nostr-sync.json",
-    `${JSON.stringify(config, null, 2)}\n`,
-    "application/json",
-  );
-}
-
-/** Downloads the cursors as a `nostr-sync.state.json` the CLI can use */
-export function exportSyncState(): void {
-  download(
-    "nostr-sync.state.json",
-    `${JSON.stringify(unwrap(store.state), null, 2)}\n`,
-    "application/json",
-  );
-}
-
-/**
- * Replaces the settings and sources with a CLI `nostr-sync.json` (or a
- * dashboard export). Dashboard-only settings are kept.
- */
-export function importSyncConfig(text: string): number {
-  const raw: unknown = JSON.parse(text);
-  const imported = parseSyncConfig(raw);
-  const fromCli =
-    !!raw && typeof raw === "object" && !("autoSyncMinutes" in raw);
-  setConfig({
-    ...imported,
-    ...(fromCli && {
-      autoSyncMinutes: store.config.autoSyncMinutes,
-      relayAuth: store.config.relayAuth,
-    }),
-  });
-  log(`Imported settings and ${imported.sources.length} sources.`);
-  return imported.sources.length;
-}
-
-/**
- * Merges a CLI `nostr-sync.state.json`, keeping the later cursor for each key
- * so cursors never move backwards
- */
-export function importSyncState(text: string): number {
-  const imported = parseSyncState(JSON.parse(text));
-  const state = structuredClone(unwrap(store.state));
-  let changed = 0;
-  for (const [pubkey, cursor] of Object.entries(imported.cursors)) {
-    const current = state.cursors[pubkey] ?? null;
-    if (cursor !== null && (current === null || cursor > current)) {
-      state.cursors[pubkey] = cursor;
-      changed++;
-    } else if (!(pubkey in state.cursors)) {
-      state.cursors[pubkey] = cursor;
-    }
-  }
-  saveState(state);
-  log(`Imported cursors: ${changed} advanced.`);
-  return changed;
 }
 
 /** Forgets every cursor, so the next sync loads full histories again */

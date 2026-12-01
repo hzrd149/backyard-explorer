@@ -1,7 +1,6 @@
 /**
  * Types for the sync dashboard, which mirrors events authored by tracked
- * pubkeys into the local relay. Ported from the `nostr-sync` CLI; its
- * `nostr-sync.json` and `nostr-sync.state.json` files parse into these.
+ * pubkeys into the local relays. Ported from the `nostr-sync` CLI.
  */
 
 /** A single tracked public key */
@@ -49,10 +48,7 @@ export interface SyncTuning {
   maxRelaysPerUser: number | null;
 }
 
-/**
- * Sync options as stored. Synced events always go to the app's local relays,
- * so unlike the CLI's config there is no destination.
- */
+/** Sync options as stored. Synced events always go to the app's local relays */
 export interface SyncAppConfig {
   version: 1;
   /** Relays used to discover kind-10002 NIP-65 relay lists, profiles and lists */

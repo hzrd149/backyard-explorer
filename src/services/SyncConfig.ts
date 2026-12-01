@@ -174,12 +174,7 @@ function sourceList(value: unknown): SourceConfig[] {
   });
 }
 
-/**
- * Validates and normalizes a sync config. Also accepts the CLI's
- * `nostr-sync.json`: its destination and file paths are ignored, since
- * events go to the app's local relays, and the dashboard-only fields take
- * their defaults.
- */
+/** Validates and normalizes a stored sync config */
 export function parseSyncConfig(value: unknown): SyncAppConfig {
   const root = object(value, "config");
   if (root.version !== 1) throw new Error("config.version must be 1");
@@ -212,7 +207,6 @@ export function parseSyncConfig(value: unknown): SyncAppConfig {
       ),
       timeoutMs: integer(sync.timeoutMs, "sync.timeoutMs"),
       pageSize: integer(sync.pageSize, "sync.pageSize"),
-      // Added after v1 of the CLI shipped, so older configs omit them
       batchSize:
         sync.batchSize === undefined
           ? DEFAULT_BATCH_SIZE
@@ -232,7 +226,7 @@ export function parseSyncConfig(value: unknown): SyncAppConfig {
   };
 }
 
-/** Validates sync state; also accepts the CLI's `nostr-sync.state.json` */
+/** Validates stored sync state */
 export function parseSyncState(value: unknown): SyncState {
   const root = object(value, "state");
   if (root.version !== 1) throw new Error("state.version must be 1");
