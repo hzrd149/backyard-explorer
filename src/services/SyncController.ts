@@ -1,6 +1,11 @@
 import type { SyncRelayStatus } from "applesauce-loaders/loaders";
 import { createStore, produce, reconcile, unwrap } from "solid-js/store";
-import { getConfig } from "./ConfigService";
+import {
+  detectLocalBlossomProxy,
+  getConfig,
+  isAutoPinEnabled,
+} from "./ConfigService";
+import { type MediaCacheStats, SyncMediaCache } from "./SyncMediaCache";
 import {
   defaultSyncConfig,
   loadSyncConfig,
@@ -69,13 +74,7 @@ export interface RelayProgress {
   status: SyncRelayStatus;
 }
 
-export interface MediaProgress {
-  cached: number;
-  pinned: number;
-  failed: number;
-  /** Media without a hash that the browser couldn't read to pin */
-  unverifiable: number;
-}
+export type MediaProgress = MediaCacheStats;
 
 export type RunOutcome = "success" | "partial" | "failed" | "stopped";
 
@@ -128,19 +127,18 @@ export interface SyncStore {
   busyElsewhere: boolean;
 }
 
-/**
- * Creates the media sink for a run, e.g. a local Blossom cache. Assigned by
- * the media cache module so the controller doesn't depend on it.
- */
-export interface MediaRunner extends MediaSink {
+/** A run's media cache: queues media as events sync, then drains at the end */
+interface MediaRunner extends MediaSink {
   drain(): Promise<MediaProgress>;
   progress(): MediaProgress;
 }
-let mediaFactory: (() => Promise<MediaRunner | undefined>) | undefined;
-export function setSyncMediaFactory(
-  factory: () => Promise<MediaRunner | undefined>,
-): void {
-  mediaFactory = factory;
+
+/** The local Blossom cache for a run, when one is configured or found */
+async function createMediaRunner(): Promise<MediaRunner | undefined> {
+  const base = await detectLocalBlossomProxy();
+  if (!base) return undefined;
+  log(`Caching media in the Blossom cache at ${base}.`);
+  return new SyncMediaCache(base, { log, pinUnhashed: isAutoPinEnabled() });
 }
 
 function loadLastRun(): LastRunSummary | null {
@@ -372,7 +370,7 @@ async function runSync(options: StartOptions): Promise<void> {
   let results: AuthorSyncResult[] = [];
   let error: string | undefined;
   try {
-    media = await mediaFactory?.().catch((cause) => {
+    media = await createMediaRunner().catch((cause) => {
       log(`Media caching unavailable: ${message(cause)}`);
       return undefined;
     });

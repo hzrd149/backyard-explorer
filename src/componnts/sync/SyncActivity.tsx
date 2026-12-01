@@ -10,6 +10,7 @@ import type { SyncRelayStatus } from "applesauce-loaders/loaders";
 import UserAvatar from "../UserAvatar";
 import UserName from "../UserName";
 import {
+  type MediaProgress,
   type RelayProgress,
   startSync,
   syncStore,
@@ -75,6 +76,7 @@ export default function SyncActivity(props: { onAddSources: () => void }) {
                     ["Failed", last().counts.failed.toLocaleString()],
                   ]}
                 />
+                <MediaLine media={last().media} />
               </Card>
             )}
           </Show>
@@ -225,19 +227,25 @@ function CurrentRun(props: { now: number }) {
           ["Publish failures", run().publishFailures.toLocaleString()],
         ]}
       />
-      <Show when={run().media}>
-        {(media) => (
-          <p class="text-sm text-base-content/70">
-            Media: {formatCount(media().cached, "blob")} cached,{" "}
-            {formatCount(media().pinned, "URL")} pinned
-            {media().failed ? `, ${media().failed} failed` : ""}
-            {media().unverifiable
-              ? `, ${media().unverifiable} couldn't be read to pin`
-              : ""}
-          </p>
-        )}
-      </Show>
+      <MediaLine media={run().media} />
     </Card>
+  );
+}
+
+function MediaLine(props: { media?: MediaProgress }) {
+  return (
+    <Show when={props.media}>
+      {(media) => (
+        <p class="text-sm text-base-content/70">
+          Media: {formatCount(media().cached, "blob")} cached,{" "}
+          {formatCount(media().pinned, "URL")} pinned
+          {media().failed ? `, ${media().failed} failed` : ""}
+          {media().unverifiable
+            ? `, ${media().unverifiable} couldn't be read to pin`
+            : ""}
+        </p>
+      )}
+    </Show>
   );
 }
 
