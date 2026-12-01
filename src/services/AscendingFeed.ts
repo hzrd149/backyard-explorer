@@ -15,6 +15,8 @@ export type FeedRequest = (filters: Filter[]) => Promise<NostrEvent[]>;
 export interface AscendingFeedOptions {
   /** Most events to render, from `limit:` */
   cap?: number;
+  /** Start from this time instead of the oldest match */
+  anchor?: number;
   /** Where events come from, `window.nostrdb.query` by default */
   request?: FeedRequest;
   now?: () => number;
@@ -44,9 +46,12 @@ export function createAscendingFeed(
   const cap = opts.cap && opts.cap > 0 ? opts.cap : Infinity;
 
   const now = nowSeconds();
-  const floor = filters.some((f) => f.since === undefined)
-    ? 0
-    : Math.min(...filters.map((f) => f.since!));
+  const floor = Math.max(
+    opts.anchor ?? 0,
+    filters.some((f) => f.since === undefined)
+      ? 0
+      : Math.min(...filters.map((f) => f.since!)),
+  );
   const head = Math.min(
     now,
     filters.some((f) => f.until === undefined)

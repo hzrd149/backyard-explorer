@@ -44,6 +44,8 @@ export default function TimelineDisplay(props: DisplayProps) {
           // Let the browser skip layout and paint for cards far off screen
           <div
             data-result
+            data-id={event.id}
+            data-created-at={event.created_at}
             tabindex="-1"
             class="group relative rounded-box outline-none focus-visible:ring-2 focus:ring-2 ring-primary [content-visibility:auto] [contain-intrinsic-size:auto_320px]"
             onKeyDown={(e) => {

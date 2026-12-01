@@ -56,6 +56,8 @@ export default function RawInspector(props: DisplayProps) {
               {(event) => (
                 <>
                   <tr
+                    data-id={event.id}
+                    data-created-at={event.created_at}
                     class="hover cursor-pointer"
                     onClick={() => toggle(event.id)}
                   >

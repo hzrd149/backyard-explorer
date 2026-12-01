@@ -121,3 +121,48 @@ describe("createAscendingFeed", () => {
     expect(requests).toHaveLength(1);
   });
 });
+
+describe("createAnchoredFeed", () => {
+  it("restarts the inner feed at a time and follows its events", async () => {
+    const { createAnchoredFeed } = await import("../src/services/AnchoredFeed");
+    const { BehaviorSubject } = await import("rxjs");
+    const made: { anchor?: number; closed: boolean; near?: boolean }[] = [];
+    const feed = createAnchoredFeed([{ kinds: [1] }], false, (anchor) => {
+      const record = {
+        anchor,
+        closed: false,
+        near: undefined as boolean | undefined,
+      };
+      made.push(record);
+      const events$ = new BehaviorSubject(makeEvents([anchor ?? NOW]));
+      return {
+        events$,
+        state$: new BehaviorSubject({
+          loading: false,
+          complete: true,
+          range: { since: 0, until: anchor ?? NOW },
+        }),
+        setNearEnd: (near: boolean) => (record.near = near),
+        close: () => (record.closed = true),
+      };
+    });
+
+    const seen: number[] = [];
+    const anchors: (number | undefined)[] = [];
+    feed.events$.subscribe((events) => seen.push(events[0].created_at));
+    feed.anchor$!.subscribe((a) => anchors.push(a));
+    feed.setNearEnd(true);
+
+    feed.jumpTo!(500.4);
+    expect(made.map((m) => m.anchor)).toEqual([undefined, 500]);
+    expect(made[0].closed).toBe(true);
+    expect(made[1].near).toBe(true);
+    // The same time again doesn't rebuild
+    feed.jumpTo!(500);
+    feed.jumpTo!(undefined);
+    expect(seen).toEqual([NOW, 500, NOW]);
+    expect(anchors).toEqual([undefined, 500, undefined]);
+    feed.close();
+    expect(made[2].closed).toBe(true);
+  });
+});

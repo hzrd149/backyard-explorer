@@ -54,6 +54,14 @@ export interface TimelineFeed {
   setNearEnd(near: boolean): void;
   /** Stop all loading */
   close(): void;
+  /** The filters the feed loads, for the timeline map */
+  filters?: Filter[];
+  /** Loads oldest first (`sort:old`) */
+  ascending?: boolean;
+  /** The time the feed was jumped to, undefined while it starts at the newest (or oldest) */
+  anchor$?: Observable<number | undefined>;
+  /** Restart the feed at a time, or at its normal start with undefined */
+  jumpTo?(time: number | undefined): void;
 }
 
 const now = () => Math.floor(Date.now() / 1000);
@@ -86,12 +94,15 @@ const cacheRequest = (filters: Filter[]) => window.nostrdb.query(filters);
  */
 export function createTimelineFeed(
   filters: Filter[],
-  opts?: { cap?: number },
+  opts?: { cap?: number; anchor?: number },
 ): TimelineFeed {
   const base = filters[0] ?? {};
-  // The user's `since:` and `until:` bound the feed
+  // The user's `since:` and `until:` bound the feed, and a jump moves its start back
   const floor = Math.max(0, base.since ?? 0);
-  const head = Math.max(floor, Math.min(now(), base.until ?? now()));
+  const head = Math.max(
+    floor,
+    Math.min(now(), base.until ?? now(), opts?.anchor ?? Infinity),
+  );
   // A `limit:` the user typed caps the total number of rendered events
   const cap = opts?.cap && opts.cap > 0 ? opts.cap : Infinity;
 

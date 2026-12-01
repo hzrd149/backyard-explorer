@@ -1,4 +1,11 @@
-import { createMemo, createSignal, from, Show, type JSX } from "solid-js";
+import {
+  createMemo,
+  createSignal,
+  from,
+  onCleanup,
+  Show,
+  type JSX,
+} from "solid-js";
 import { Dynamic } from "solid-js/web";
 import { tryPlanQuery } from "../../services/QueryPlanner";
 import {
@@ -17,6 +24,12 @@ import {
   type ResultFilterSettings,
 } from "../../services/ResultFilters";
 import { DISPLAY_COMPONENTS, NARROW_MODES } from "./index";
+import TimelineMinimap from "./TimelineMinimap";
+import {
+  createTimelineMap,
+  type TimelineMapState,
+} from "../../services/TimelineMap";
+import { formatDateTime } from "./format";
 
 interface ResultsDisplayProps {
   /** The feed for one search, it loads more events as the results are scrolled */
@@ -44,6 +57,22 @@ export default function ResultsDisplay(props: ResultsDisplayProps) {
   // The feed is fixed for the lifetime of this component, App re-creates it per search
   const events = from(props.feed.events$, []);
   const state = from(props.feed.state$, INITIAL_STATE);
+  const anchor = props.feed.anchor$
+    ? from(props.feed.anchor$)
+    : () => undefined;
+
+  // A map of the whole result set when the local relay speaks NIP-77
+  const map = createTimelineMap(props.feed.filters ?? []);
+  const [mapState, setMapState] = createSignal<TimelineMapState | null>(null);
+  const mapSub = map.state$.subscribe(setMapState);
+  onCleanup(() => mapSub.unsubscribe());
+
+  let top: HTMLDivElement | undefined;
+  // After a jump the new results start at the top of the list
+  const scrollToTop = () => {
+    if (top && top.getBoundingClientRect().top < 0)
+      top.scrollIntoView({ block: "start" });
+  };
 
   const plan = createMemo(
     () => tryPlanQuery(props.query) ?? { kinds: [], mimeTypes: [] },
@@ -66,7 +95,24 @@ export default function ResultsDisplay(props: ResultsDisplayProps) {
   const empty = () => events().length === 0 && state().complete;
 
   return (
-    <div class="mx-auto" classList={{ "max-w-4xl": narrow() }}>
+    <div
+      ref={top}
+      class="mx-auto scroll-mt-4"
+      classList={{ "max-w-4xl": narrow(), "pr-8 sm:pr-12": !!mapState() }}
+    >
+      <Show when={mapState()}>
+        {(data) => (
+          <TimelineMinimap
+            feed={props.feed}
+            map={map}
+            data={data()}
+            state={state()}
+            anchor={anchor()}
+            count={events().length}
+            onJump={scrollToTop}
+          />
+        )}
+      </Show>
       <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
         <h2 class="text-2xl font-bold">
           {filtered().visible.length}
@@ -85,6 +131,23 @@ export default function ResultsDisplay(props: ResultsDisplayProps) {
         </h2>
         <DisplaySwitcher query={props.query} resolved={resolved()} />
       </div>
+      <Show when={anchor() !== undefined}>
+        <div class="mb-4 flex flex-wrap items-center gap-3">
+          <span class="text-base-content/70">
+            {props.feed.ascending ? "Starting from" : "Showing from"}{" "}
+            {formatDateTime(anchor()!)}
+          </span>
+          <button
+            class="btn"
+            onClick={() => {
+              props.feed.jumpTo?.(undefined);
+              scrollToTop();
+            }}
+          >
+            {props.feed.ascending ? "Back to oldest" : "Back to newest"}
+          </button>
+        </div>
+      </Show>
       <Show when={events().length > 0}>
         <ResultFilterBar
           settings={settings()}

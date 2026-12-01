@@ -3,6 +3,7 @@ import { planQuery, resolvePlan, tryPlanQuery } from "./QueryPlanner";
 import { getLookupProviders } from "./ConfigService";
 import { createTimelineFeed, type TimelineFeed } from "./TimelineFeed";
 import { createAscendingFeed } from "./AscendingFeed";
+import { createAnchoredFeed } from "./AnchoredFeed";
 
 // Cache for search support status
 let searchSupported: boolean | null = null;
@@ -80,10 +81,14 @@ export async function searchFeed(query: string): Promise<TimelineFeed> {
   console.log(`Searching for: "${query}"`);
   console.log("Generated filters:", filters);
 
-  // sort:old walks forward from the oldest match instead of back from the newest
-  return plan.sort === "old"
-    ? createAscendingFeed(filters, { cap: plan.limit })
-    : createTimelineFeed(filters, { cap: plan.limit });
+  // sort:old walks forward from the oldest match instead of back from the newest.
+  // The timeline map can restart either at another time
+  const ascending = plan.sort === "old";
+  return createAnchoredFeed(filters, ascending, (anchor) =>
+    ascending
+      ? createAscendingFeed(filters, { cap: plan.limit, anchor })
+      : createTimelineFeed(filters, { cap: plan.limit, anchor }),
+  );
 }
 
 // Search for profiles using the configured lookup providers
