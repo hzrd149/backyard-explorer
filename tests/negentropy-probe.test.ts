@@ -9,9 +9,8 @@ import {
   histogram,
   MAX_BOUND,
   Mode,
-  mergeDetail,
-  probeChunked,
   probeTimeline,
+  probeWindow,
   toBuckets,
   type Bound,
   type MessageRange,
@@ -273,69 +272,66 @@ describe("probeTimeline", () => {
   });
 });
 
-describe("probeChunked", () => {
-  // Busy in the last ten days, quiet for years before
+describe("probeWindow", () => {
   const NOW = 1_700_000_000;
-  const times = [
-    ...Array.from({ length: 5000 }, (_, i) => NOW - i * 150),
-    ...Array.from({ length: 500 }, (_, i) => NOW - 20 * 86400 - i * 86400 * 3),
-  ];
+  const times = Array.from({ length: 3000 }, (_, i) => NOW - i * 97);
 
-  it("maps every event in windows that each hold a bounded number", async () => {
+  it("maps one window and looks up the ids at its open ends", async () => {
     const items = makeItems(times);
     const byId = new Map(items.map((i) => [hex(i.id), i.ts]));
+    const since = NOW - 86400;
+    const until = NOW - 3600;
+    const looked: string[] = [];
     const { socket, stats } = fakeSocket(fakeServer(items));
     const result = await lastValueFrom(
-      probeChunked(
+      probeWindow(
         socket,
-        { kinds: [1] },
+        { since, until },
         {
-          resolution: 0,
-          target: 1000,
-          pause: 0,
-          now: () => NOW,
+          bins: 64,
+          times: async (ids) => {
+            looked.push(...ids);
+            return new Map(ids.map((id) => [id, byId.get(id)!]));
+          },
         },
       ),
     );
     expect(result.complete).toBe(true);
-    const ids = result.buckets.flatMap((b) => b.ids ?? []);
-    expect(new Set(ids)).toEqual(new Set(items.map((i) => hex(i.id))));
-
-    // The windows are contiguous, newest first, and none is overloaded
-    const opens = stats.opens;
-    expect(opens[0].until).toBe(NOW);
-    expect(opens.at(-1)!.since).toBe(0);
-    for (let i = 1; i < opens.length; i++)
-      expect(opens[i].until).toBe(opens[i - 1].since! - 1);
-    const sizes = opens.map(
-      (f) => items.filter((i) => i.ts >= f.since! && i.ts <= f.until!).length,
-    );
-    // Density shifts can overshoot the target a little, never by the whole set
-    expect(Math.max(...sizes)).toBeLessThan(2500);
-    expect(opens.length).toBeLessThan(30);
-  });
-
-  it("stays inside the filter's own since and until", async () => {
-    const { socket, stats } = fakeSocket(fakeServer(makeItems(times)));
-    const since = NOW - 5 * 86400;
-    const result = await lastValueFrom(
-      probeChunked(
-        socket,
-        { since, until: NOW - 86400 },
-        {
-          target: 1000,
-          pause: 0,
-          now: () => NOW,
-        },
-      ),
-    );
-    expect(result.complete).toBe(true);
-    expect(stats.opens[0].until).toBe(NOW - 86400);
-    expect(stats.opens.at(-1)!.since).toBe(since);
+    expect(stats.opens).toEqual([{ since, until }]);
+    // Only the few ids at the ends were looked up
+    expect(looked.length).toBeGreaterThan(0);
+    expect(looked.length).toBeLessThan(64);
+    const inWindow = times.filter((t) => t >= since && t <= until).length;
+    const sum = result.buckets.reduce((n, b) => n + b.count, 0);
+    expect(Math.abs(sum - inWindow) / inWindow).toBeLessThan(0.1);
     for (const b of result.buckets) {
       expect(b.since).toBeGreaterThanOrEqual(since);
-      expect(b.until).toBeLessThanOrEqual(NOW - 86400);
+      expect(b.until).toBeLessThanOrEqual(until);
     }
+  });
+
+  it("places a sparse window's ids by lookup, or between the window's edges", async () => {
+    const items = makeItems([NOW - 500, NOW - 400]);
+    const { socket } = fakeSocket(fakeServer(items));
+    const without = await lastValueFrom(
+      probeWindow(socket, { since: NOW - 1000, until: NOW }),
+    );
+    expect(without.buckets).toHaveLength(2);
+    for (const b of without.buckets)
+      expect([b.since, b.until]).toEqual([NOW - 1000, NOW]);
+
+    const byId = new Map(items.map((i) => [hex(i.id), i.ts]));
+    const withTimes = await lastValueFrom(
+      probeWindow(
+        socket,
+        { since: NOW - 1000, until: NOW },
+        { times: async (ids) => new Map(ids.map((id) => [id, byId.get(id)!])) },
+      ),
+    );
+    expect(withTimes.buckets.map((b) => b.since).sort()).toEqual([
+      NOW - 500,
+      NOW - 400,
+    ]);
   });
 });
 
@@ -350,16 +346,6 @@ describe("histogram", () => {
     const result = await lastValueFrom(probeTimeline(socket, {}, { bins: 20 }));
     const sum = toBuckets(result, 12_345).reduce((n, b) => n + b.count, 0);
     expect(sum).toBeCloseTo(12_345);
-  });
-
-  it("swaps in detail for a window and clips buckets across its edges", () => {
-    const base = [{ since: 0, until: 100, count: 100 }];
-    const detail = [{ since: 40, until: 50, count: 30 }];
-    expect(mergeDetail(base, detail, 40, 60)).toEqual([
-      { since: 0, until: 40, count: 40 },
-      { since: 40, until: 50, count: 30 },
-      { since: 60, until: 100, count: 40 },
-    ]);
   });
 });
 

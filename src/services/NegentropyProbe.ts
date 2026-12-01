@@ -495,181 +495,87 @@ export function histogram(
   return out;
 }
 
-/** Replaces the buckets inside `since`..`until` with more detailed ones, clipping those across the edges */
-export function mergeDetail(
-  base: MapBucket[],
-  detail: MapBucket[],
-  since: number,
-  until: number,
-): MapBucket[] {
-  const out: MapBucket[] = [];
-  for (const b of base) {
-    if (b.until < since || b.since > until) {
-      out.push(b);
-      continue;
-    }
-    const width = b.until - b.since;
-    if (width <= 0) continue;
-    // Keep the parts outside the detailed window, in proportion to their length
-    if (b.since < since)
-      out.push({
-        since: b.since,
-        until: since,
-        count: (b.count * (since - b.since)) / width,
-      });
-    if (b.until > until)
-      out.push({
-        since: until,
-        until: b.until,
-        count: (b.count * (b.until - until)) / width,
-      });
-  }
-  out.push(...detail);
-  return out.sort((a, b) => a.since - b.since);
-}
+// --- Windows ----------------------------------------------------------------
 
-// --- Chunking ---------------------------------------------------------------
-
-const HOUR = 60 * 60;
-const DAY = 24 * HOUR;
-/** Nothing on nostr is older; whatever is left below it is mapped in one last chunk */
+/** Nothing on nostr is older */
 export const NOSTR_EPOCH = 1_600_000_000;
 
-export interface ChunkOptions extends ProbeOptions {
-  /** Events to aim for per negotiation, default 20 000 */
-  target?: number;
-  /** Length of the first, newest chunk in seconds, default one day */
-  firstSpan?: number;
-  /** Rest between chunks so the relay can serve other requests, default 100 ms */
-  pause?: number;
+export interface WindowOptions extends ProbeOptions {
   /**
-   * Looks up when events happened. Ranges at the ends of a chunk have no bound
-   * on one side, so the few ids in them (under 32 each) are looked up instead
+   * Looks up when events happened. The ranges at the ends of a window have a
+   * bound on one side only (none at all when the window holds under 32
+   * events), so the few ids in them are looked up instead
    */
   times?: (ids: string[]) => Promise<Map<string, number>>;
-  now?: () => number;
 }
 
-export interface ChunkedResult {
+export interface WindowResult {
   buckets: MapBucket[];
-  /** Every chunk down to the filter's `since` is mapped */
   complete: boolean;
-  /** Number of negotiations finished */
-  chunks: number;
 }
+
+/** Ranges at the open ends of a window: a few ids and at most one bound */
+const isOpen = (r: ProbeRange) =>
+  !!r.ids && (r.lower.ts === 0 || r.upper.ts === Infinity);
 
 /**
- * Maps a filter one time window at a time, newest first, so the relay never
- * has to load every matching event for a single negotiation. Each window is
- * sized from the density of the one before it to hold about `target` events,
- * growing up to four times per step through quiet stretches.
+ * Maps one window of time, which the filter's `since` and `until` bound.
+ * Emits buckets after every round, without the open ends until their times
+ * are known, then once more with everything.
  */
-export function probeChunked(
+export function probeWindow(
   socket: NegentropySocket,
   filter: Filter,
-  opts: ChunkOptions = {},
-): Observable<ChunkedResult> {
-  return new Observable<ChunkedResult>((subscriber) => {
-    const now = (opts.now ?? (() => Math.floor(Date.now() / 1000)))();
-    const target = opts.target ?? 20_000;
-    const floor = Math.max(0, filter.since ?? 0);
-    let cursor = Math.min(filter.until ?? now, now);
-    let span = Math.max(1, opts.firstSpan ?? DAY);
-    const done: MapBucket[] = [];
-    let chunks = 0;
-    let current: { unsubscribe(): void } | undefined;
+  opts: WindowOptions = {},
+): Observable<WindowResult> {
+  return new Observable<WindowResult>((subscriber) => {
     let closed = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let last: ProbeResult | undefined;
+    const since = filter.since ?? 0;
+    const until = filter.until ?? Infinity;
 
-    const next = () => {
-      if (cursor < floor) {
-        subscriber.next({ buckets: done, complete: true, chunks });
-        subscriber.complete();
-        return;
-      }
-      let since = Math.max(floor, cursor - span + 1);
-      if (since < NOSTR_EPOCH) since = floor;
-      const until = cursor;
-      let last: ProbeResult | undefined;
-
-      current = probeTimeline(
-        socket,
-        { ...filter, since, until },
-        opts,
-      ).subscribe({
-        next: (result) => {
-          last = result;
-          subscriber.next({
-            buckets: done.concat(settled(result)),
-            complete: false,
-            chunks,
-          });
-        },
-        error: (error) => subscriber.error(error),
-        complete: () => {
-          finish(since, until, last).then(
-            () => {
-              if (closed) return;
-              timer = setTimeout(next, opts.pause ?? 100);
-            },
-            (error) => subscriber.error(error),
-          );
-        },
-      });
-    };
-
-    /** Ranges at the open ends of a chunk, holding a few ids and only one bound */
-    const isOpen = (r: ProbeRange) =>
-      !!r.ids && (r.lower.ts === 0 || r.upper.ts === Infinity);
-
-    /** Buckets without the open ends, which are added once their times are known */
     const settled = (result: ProbeResult) =>
       toBuckets({
         ...result,
         ranges: result.ranges.filter((r) => !isOpen(r)),
       }).filter((b) => b.count > 0);
 
-    const finish = async (
-      since: number,
-      until: number,
-      last: ProbeResult | undefined,
-    ) => {
-      chunks++;
-      if (last) {
-        done.push(...settled(last));
-        const open = last.ranges.filter(isOpen);
-        const ids = open.flatMap((r) => r.ids!);
-        const times = ids.length && opts.times ? await opts.times(ids) : null;
-        if (closed) return;
-        for (const range of open)
-          for (const id of range.ids!) {
-            const t = times?.get(id);
-            if (t !== undefined) {
-              done.push({ since: t, until: t, count: 1, ids: [id] });
-              continue;
-            }
-            // Unknown: somewhere between the bound it has and the chunk's edge
-            const lo = range.lower.ts === 0 ? since : range.lower.ts;
-            const hi = range.upper.ts === Infinity ? until : range.upper.ts;
-            done.push({ since: lo, until: hi, count: 1, ids: [id] });
+    const finish = async () => {
+      const buckets = last ? settled(last) : [];
+      const open = last?.ranges.filter(isOpen) ?? [];
+      const ids = open.flatMap((r) => r.ids!);
+      const times = ids.length && opts.times ? await opts.times(ids) : null;
+      if (closed) return;
+      for (const range of open)
+        for (const id of range.ids!) {
+          const t = times?.get(id);
+          if (t !== undefined) {
+            buckets.push({ since: t, until: t, count: 1, ids: [id] });
+            continue;
           }
-      }
-      // Size the next window from this one's density
-      const width = until - since + 1;
-      const count = last?.total ?? 0;
-      span =
-        count > 0
-          ? Math.min(width * 4, Math.max(HOUR, (width * target) / count))
-          : width * 4;
-      span = Math.round(span);
-      cursor = since - 1;
+          // Unknown: somewhere between the bound it has and the window's edge
+          const lo = range.lower.ts === 0 ? since : range.lower.ts;
+          const hi = range.upper.ts === Infinity ? until : range.upper.ts;
+          buckets.push({ since: lo, until: hi, count: 1, ids: [id] });
+        }
+      subscriber.next({ buckets, complete: true });
+      subscriber.complete();
     };
-    next();
+
+    const sub = probeTimeline(socket, filter, opts).subscribe({
+      next: (result) => {
+        last = result;
+        subscriber.next({ buckets: settled(result), complete: false });
+      },
+      error: (error) => subscriber.error(error),
+      complete: () => {
+        finish().catch((error) => subscriber.error(error));
+      },
+    });
 
     return () => {
       closed = true;
-      clearTimeout(timer);
-      current?.unsubscribe();
+      sub.unsubscribe();
     };
   });
 }
