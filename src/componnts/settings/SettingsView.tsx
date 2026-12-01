@@ -146,6 +146,14 @@ export default function SettingsView(props: {
   window.addEventListener("keydown", onKeyDown);
   onCleanup(() => window.removeEventListener("keydown", onKeyDown));
 
+  // window.nostr.js's floating connect button (a shadow root on <body>) would
+  // cover the footer's buttons on phones, and isn't needed in settings
+  const widgets = [...document.body.children].filter(
+    (el): el is HTMLElement => el instanceof HTMLElement && !!el.shadowRoot,
+  );
+  widgets.forEach((el) => (el.style.visibility = "hidden"));
+  onCleanup(() => widgets.forEach((el) => (el.style.visibility = "")));
+
   // The page underneath keeps its place; stop it scrolling behind settings
   const overflow = document.documentElement.style.overflow;
   document.documentElement.style.overflow = "hidden";
@@ -174,47 +182,6 @@ export default function SettingsView(props: {
           </Show>
         </h1>
       </header>
-
-      {/* Save bar: settings apply on save, which reloads the app. It sits under
-          the header, clear of window.nostr.js's floating connect button */}
-      <Show when={isDirty() || savedNotice()}>
-        <div class="shrink-0 border-b border-base-300 bg-base-100 px-4 py-2">
-          <div class="flex flex-wrap items-center justify-end gap-2 sm:gap-3">
-            <Show
-              when={isDirty()}
-              fallback={
-                <span class="mr-auto text-success" role="status">
-                  Settings saved
-                </span>
-              }
-            >
-              <span class="mr-auto text-sm text-base-content/70">
-                Unsaved changes
-                <span class="hidden sm:inline">. Saving reloads the app.</span>
-              </span>
-              <button
-                type="button"
-                class="btn btn-ghost"
-                onClick={discard}
-                disabled={saving()}
-              >
-                Discard
-              </button>
-              <button
-                type="button"
-                class="btn btn-primary"
-                onClick={save}
-                disabled={saving()}
-              >
-                <Show when={saving()}>
-                  <span class="loading loading-spinner" />
-                </Show>
-                Save
-              </button>
-            </Show>
-          </div>
-        </div>
-      </Show>
 
       <div class="flex min-h-0 flex-1">
         {/* Categories: a sidebar on wide screens, the whole page on narrow ones */}
@@ -303,6 +270,57 @@ export default function SettingsView(props: {
                   </div>
                 </div>
               </div>
+
+              {/* Settings apply on save, which reloads the app. The footer is
+                  always shown so nothing moves when changes are made */}
+              <footer class="shrink-0 border-t border-base-300 bg-base-100 pb-[env(safe-area-inset-bottom)]">
+                <div class="flex w-full max-w-3xl items-center gap-2 px-4 py-3 sm:gap-3 sm:px-8 lg:px-12">
+                  <button
+                    type="button"
+                    class="btn btn-primary px-4 sm:min-w-24"
+                    onClick={save}
+                    disabled={!isDirty() || saving()}
+                  >
+                    <Show
+                      when={saving()}
+                      fallback={
+                        <Show
+                          when={savedNotice() && !isDirty()}
+                          fallback="Save"
+                        >
+                          <Icon path="M5 13l4 4L19 7" />
+                          Saved
+                        </Show>
+                      }
+                    >
+                      <span class="loading loading-spinner" />
+                      Saving
+                    </Show>
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-ghost px-3 sm:px-4"
+                    onClick={discard}
+                    disabled={!isDirty() || saving()}
+                  >
+                    Discard
+                  </button>
+                  <span
+                    class="hidden min-w-0 truncate text-sm sm:inline"
+                    classList={{
+                      "text-success": savedNotice() && !isDirty(),
+                      "text-base-content/60": !savedNotice() || isDirty(),
+                    }}
+                    role="status"
+                  >
+                    {isDirty()
+                      ? "Unsaved changes. Saving reloads the app."
+                      : savedNotice()
+                        ? "Settings saved"
+                        : "No unsaved changes"}
+                  </span>
+                </div>
+              </footer>
             </main>
           )}
         </Show>
