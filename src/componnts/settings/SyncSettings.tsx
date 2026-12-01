@@ -115,20 +115,6 @@ export default function SyncSettings(props: {
       </SettingsGroup>
 
       <SettingsGroup
-        title="Lookup relays"
-        description="Used to find which relays people publish to (NIP-65), and to load profiles and lists."
-      >
-        <ServerListInput
-          kind="relay"
-          values={sync().lookupRelays}
-          onChange={(relays) => set("lookupRelays", relays)}
-          emptyText="No lookup relays. Only extra relays are searched."
-          placeholder="wss://purplepag.es"
-          label="Add a lookup relay"
-        />
-      </SettingsGroup>
-
-      <SettingsGroup
         title="Extra relays"
         description="Always searched for every author, on top of the relays they publish to."
       >
