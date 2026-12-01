@@ -186,8 +186,10 @@ function App() {
         inert={coverOpen()}
         aria-hidden={coverOpen() ? "true" : undefined}
       >
-        {/* Sync and Settings Buttons - Fixed Position */}
-        <div class="fixed top-4 right-4 z-50 flex gap-1">
+        {/* Sync and Settings buttons: a bar above the page on narrow screens,
+            where they would cover the title and search bar, and pinned to the
+            corner on wide ones */}
+        <div class="flex justify-end gap-1 px-2 pt-2 lg:fixed lg:top-4 lg:right-4 lg:z-50 lg:p-0">
           <button
             class="btn btn-circle btn-ghost"
             onClick={() => sync.open()}
@@ -213,6 +215,7 @@ function App() {
             class="btn btn-circle btn-ghost"
             onClick={() => settings.open()}
             title="Settings"
+            aria-label="Settings"
           >
             <svg
               xmlns="http://www.w3.org/2000/svg"
@@ -237,12 +240,12 @@ function App() {
           </button>
         </div>
 
-        <div class="container mx-auto px-4 py-8">
+        <div class="container mx-auto px-4 pt-2 pb-8 lg:pt-8">
           {!hasQuery() ? (
             // Show only search bar when no query
             <div class="flex flex-col items-center justify-center min-h-[60vh]">
               <div class="text-center mb-8">
-                <h1 class="text-4xl font-bold text-base-content mb-4">
+                <h1 class="text-3xl sm:text-4xl font-bold text-base-content mb-4">
                   Backyard Explorer
                 </h1>
                 <p class="text-base-content/70">
@@ -277,7 +280,7 @@ function App() {
                 <SearchBar onSearch={handleSearch} value={query()} />
               </div>
 
-              <div class="mt-8 max-w-3xl mx-auto bg-base-100 rounded-lg p-6 shadow-sm">
+              <div class="mt-8 w-full max-w-3xl mx-auto bg-base-100 rounded-lg p-4 sm:p-6 shadow-sm [overflow-wrap:anywhere]">
                 <p class="text-base-content/80 mb-4">
                   This is an example search app built with{" "}
                   <a

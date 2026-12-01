@@ -419,7 +419,9 @@ export default function TimelineMinimap(props: TimelineMinimapProps) {
   };
 
   return (
-    <div class="fixed right-0 top-20 bottom-0 z-40 flex w-12 flex-col border-l border-base-300 bg-base-100/80 backdrop-blur sm:w-14">
+    // Starts below the search button and ends above the bottom corner, where
+    // the window.nostr connect widget sits
+    <div class="fixed right-0 top-28 bottom-16 z-40 lg:top-20 flex w-12 flex-col rounded-bl-box border-b border-l border-base-300 bg-base-100/80 backdrop-blur sm:w-14">
       <div
         ref={rail}
         class="relative min-h-0 flex-1 cursor-grab touch-none select-none outline-none focus-visible:ring-2 ring-primary ring-inset active:cursor-grabbing"

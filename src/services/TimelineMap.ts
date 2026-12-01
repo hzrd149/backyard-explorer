@@ -33,13 +33,19 @@ const CACHE_TILES = 400;
 /** Rest between tiles so the relay can serve other requests */
 const PAUSE_MS = 50;
 
-/** Whether the timeline map is turned on, it is by default */
+// Narrow screens have no room beside the results, so the map starts off there
+const defaultTimelineMapEnabled = () =>
+  typeof matchMedia !== "function" || !matchMedia("(max-width: 639px)").matches;
+
+/** Whether the timeline map is turned on: the saved choice, else on except on narrow screens */
 export function loadTimelineMapEnabled(): boolean {
   try {
-    return localStorage.getItem(SETTING_KEY) !== "off";
+    const stored = localStorage.getItem(SETTING_KEY);
+    if (stored === "on" || stored === "off") return stored === "on";
   } catch {
-    return true;
+    // Storage is unavailable, fall back to the default
   }
+  return defaultTimelineMapEnabled();
 }
 
 export function saveTimelineMapEnabled(enabled: boolean) {

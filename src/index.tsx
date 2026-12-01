@@ -14,6 +14,12 @@ import { loadBlobPins } from "./services/BlobPins";
 
 const root = document.getElementById("root");
 
+// Keep the window.nostr connect widget at the bottom, clear of the Sync and
+// Settings buttons in the top corner
+(window as Window & { wnjParams?: Record<string, unknown> }).wnjParams = {
+  position: "bottom",
+};
+
 // Load the window.nostr and window.nostrdb polyfills as separate chunks (now
 // that ConfigService has set window.nostrdbConfig) and resolve the optional
 // local media proxy and the media URLs pinned to hashes, all before results

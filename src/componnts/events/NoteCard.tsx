@@ -20,8 +20,8 @@ export default function NoteCard(props: NoteCardProps) {
         <div class="flex items-start gap-3">
           <UserAvatar pubkey={props.note.pubkey} size="sm" />
           <div class="flex-1 min-w-0 overflow-hidden">
-            <div class="flex items-center justify-between mb-2">
-              <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center justify-between gap-x-2 mb-2">
+              <div class="flex min-w-0 items-center gap-2">
                 <UserName
                   pubkey={props.note.pubkey}
                   showPubkey={false}
