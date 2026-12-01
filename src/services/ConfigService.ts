@@ -15,6 +15,11 @@ export const OPEN_RANKING_PROVIDER_URLS = [
   "https://staging.brainstorm.world",
 ] as const;
 
+/** Default Relatr server (ContextVM MCP over Nostr) and the relays to reach it */
+export const RELATR_SERVER_PUBKEY =
+  "750682303c9f0ddad75941b49edc9d46e3ed306b9ee3335338a21a3e404c5fa3";
+export const RELATR_DEFAULT_RELAYS = ["wss://relay.contextvm.org"];
+
 /** Ordered lookup providers used when the user has not configured any */
 export const DEFAULT_LOOKUP_PROVIDERS: LookupProviderId[] = [
   "openranking",
@@ -162,6 +167,11 @@ export function resetConfig(): void {
 export function getBlossomProxyUrl(): string | undefined {
   const config = getConfig();
   return config.blossomProxy || detectedBlossomProxy;
+}
+
+/** The Blossom proxy found on localhost at startup, if any */
+export function getDetectedBlossomProxy(): string | undefined {
+  return detectedBlossomProxy;
 }
 
 /** Whether media without a hash is pinned to its hash when it first loads */

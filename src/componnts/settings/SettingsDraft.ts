@@ -1,7 +1,6 @@
 import {
+  DEFAULT_LOCAL_RELAYS,
   DEFAULT_LOOKUP_PROVIDERS,
-  DEFAULT_NIP50_RELAY,
-  DEFAULT_OPEN_RANKING_PROVIDER_URL,
   type Config,
   type LookupProviderId,
 } from "../../services/ConfigService";
@@ -35,9 +34,12 @@ export const LOOKUP_PROVIDERS: Record<
   },
 };
 
-/** The editable form state of the settings page, saved all at once */
+/**
+ * The editable form state of the settings page, saved all at once. Empty
+ * server URLs and lists mean the app's default is used.
+ */
 export interface SettingsDraft {
-  localRelays: string;
+  localRelays: string[];
   blossomProxy: string;
   autoPinMedia: boolean;
   autoTrustMedia: boolean;
@@ -46,7 +48,7 @@ export interface SettingsDraft {
   primalCache: string;
   nip50Relay: string;
   relatrPubkey: string;
-  relatrRelays: string;
+  relatrRelays: string[];
   openRankingProvider: string;
 }
 
@@ -57,7 +59,10 @@ export function draftFromConfig(config: Config): SettingsDraft {
   );
 
   return {
-    localRelays: config.localRelays?.join("\n") || "",
+    // The app's default relays are filled into the config when none are set
+    localRelays: sameList(config.localRelays, DEFAULT_LOCAL_RELAYS)
+      ? []
+      : [...(config.localRelays ?? [])],
     blossomProxy: config.blossomProxy || "",
     autoPinMedia: config.autoPinMedia !== false,
     autoTrustMedia: config.autoTrustMedia !== false,
@@ -66,19 +71,15 @@ export function draftFromConfig(config: Config): SettingsDraft {
       ...disabled.map((id) => ({ id, enabled: false })),
     ],
     primalCache: config.primal?.cache || "",
-    nip50Relay: config.nip50?.relay || DEFAULT_NIP50_RELAY,
+    nip50Relay: config.nip50?.relay || "",
     relatrPubkey: config.relatr?.pubkey || "",
-    relatrRelays: config.relatr?.relays?.join("\n") || "",
-    openRankingProvider:
-      config.openRanking?.provider || DEFAULT_OPEN_RANKING_PROVIDER_URL,
+    relatrRelays: [...(config.relatr?.relays ?? [])],
+    openRankingProvider: config.openRanking?.provider || "",
   };
 }
 
-const lines = (text: string) =>
-  text
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
+const sameList = (a: readonly string[] = [], b: readonly string[]) =>
+  a.length === b.length && a.every((value, i) => value === b[i]);
 
 export function configFromDraft(draft: SettingsDraft): Config {
   const enabledProviders = draft.providers
@@ -86,13 +87,14 @@ export function configFromDraft(draft: SettingsDraft): Config {
     .map((p) => p.id);
   const isEnabled = (id: LookupProviderId) => enabledProviders.includes(id);
 
-  const localRelays = lines(draft.localRelays);
-  const relatrRelays = lines(draft.relatrRelays);
+  const localRelays = [...draft.localRelays];
+  const relatrRelays = [...draft.relatrRelays];
   const relatrPubkey = draft.relatrPubkey.trim();
 
   return {
-    // An empty list falls back to the app's default local relay
-    ...(localRelays.length > 0 ? { localRelays } : {}),
+    // Unset (not omitted, which would keep the old list when merged) so an
+    // empty list falls back to the app's default local relay
+    localRelays: localRelays.length > 0 ? localRelays : undefined,
     primal: isEnabled("primal")
       ? { cache: draft.primalCache.trim() || undefined }
       : undefined,

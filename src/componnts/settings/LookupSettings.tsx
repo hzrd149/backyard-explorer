@@ -1,12 +1,16 @@
 import { For, Show } from "solid-js";
 import type { SetStoreFunction } from "solid-js/store";
+import { DEFAULT_PRIMAL_RELAY } from "applesauce-extra/primal";
 import {
   DEFAULT_NIP50_RELAY,
   DEFAULT_OPEN_RANKING_PROVIDER_URL,
   OPEN_RANKING_PROVIDER_URLS,
+  RELATR_DEFAULT_RELAYS,
+  RELATR_SERVER_PUBKEY,
 } from "../../services/ConfigService";
 import { LOOKUP_PROVIDERS, type SettingsDraft } from "./SettingsDraft";
 import { Field, SettingsGroup } from "./SettingsFields";
+import { ServerInput, ServerListInput } from "./ServerInputs";
 
 export default function LookupSettings(props: {
   draft: SettingsDraft;
@@ -106,48 +110,39 @@ function ProviderFields(props: {
   return (
     <>
       <Show when={props.id === "primal"}>
-        <Field
+        <ServerInput
+          kind="relay"
+          value={props.draft.primalCache}
+          onChange={(url) => props.setDraft("primalCache", url)}
+          defaultValue={DEFAULT_PRIMAL_RELAY}
+          placeholder="wss://cache.example.com"
           label="Primal cache server URL"
-          optional
-          hint="Override the default Primal cache server."
-        >
-          <input
-            type="text"
-            placeholder="wss://cache2.primal.net/v1"
-            class="input input-bordered w-full"
-            value={props.draft.primalCache}
-            onInput={(e) =>
-              props.setDraft("primalCache", e.currentTarget.value)
-            }
-          />
-        </Field>
+        />
       </Show>
 
       <Show when={props.id === "nip50"}>
-        <Field
-          label="Relay URL"
-          optional
-          hint={`A relay that supports NIP-50 search. Leave empty to use ${DEFAULT_NIP50_RELAY}.`}
-        >
-          <input
-            type="text"
-            placeholder={DEFAULT_NIP50_RELAY}
-            class="input input-bordered w-full"
-            value={props.draft.nip50Relay}
-            onInput={(e) => props.setDraft("nip50Relay", e.currentTarget.value)}
-          />
-        </Field>
+        <p class="text-sm text-base-content/70">
+          A relay that supports NIP-50 search.
+        </p>
+        <ServerInput
+          kind="relay"
+          value={props.draft.nip50Relay}
+          onChange={(url) => props.setDraft("nip50Relay", url)}
+          defaultValue={DEFAULT_NIP50_RELAY}
+          placeholder="wss://relay.example.com"
+          label="NIP-50 search relay URL"
+        />
       </Show>
 
       <Show when={props.id === "relatr"}>
         <Field
-          label="Relatr server pubkey"
+          label="Server pubkey"
           optional
-          hint="Public key of the Relatr server. Leave empty to use the default server."
+          hint="Hex public key of the Relatr server. Leave empty to use the default server, shown in the field."
         >
           <input
             type="text"
-            placeholder="npub1... or hex pubkey"
+            placeholder={RELATR_SERVER_PUBKEY}
             class="input input-bordered w-full font-mono"
             value={props.draft.relatrPubkey}
             onInput={(e) =>
@@ -155,45 +150,37 @@ function ProviderFields(props: {
             }
           />
         </Field>
-        <Field
-          label="Relatr relay URLs"
-          optional
-          hint="One relay URL per line to reach the Relatr server. Leave empty to use the default."
-        >
-          <textarea
-            placeholder={"wss://relay1.example.com\nwss://relay2.example.com"}
-            class="textarea textarea-bordered w-full font-mono"
-            rows={3}
-            value={props.draft.relatrRelays}
-            onInput={(e) =>
-              props.setDraft("relatrRelays", e.currentTarget.value)
-            }
-          />
-        </Field>
+        <div class="space-y-2">
+          <div class="font-semibold">Relays</div>
+          <p class="text-sm text-base-content/70">
+            Where the Relatr server is reached. The default is used while the
+            list is empty.
+          </p>
+        </div>
+        <ServerListInput
+          kind="relay"
+          values={props.draft.relatrRelays}
+          onChange={(relays) => props.setDraft("relatrRelays", relays)}
+          defaults={RELATR_DEFAULT_RELAYS}
+          placeholder="wss://relay.example.com"
+          label="Add a Relatr relay"
+        />
       </Show>
 
       <Show when={props.id === "openranking"}>
-        <Field
-          label="Provider URL"
-          optional
-          hint="Base URL of an Open Ranking (ORE) provider. Choose a known provider or enter a custom URL."
-        >
-          <input
-            type="text"
-            list="open-ranking-providers"
-            placeholder={DEFAULT_OPEN_RANKING_PROVIDER_URL}
-            class="input input-bordered w-full"
-            value={props.draft.openRankingProvider}
-            onInput={(e) =>
-              props.setDraft("openRankingProvider", e.currentTarget.value)
-            }
-          />
-          <datalist id="open-ranking-providers">
-            <For each={OPEN_RANKING_PROVIDER_URLS}>
-              {(url) => <option value={url} />}
-            </For>
-          </datalist>
-        </Field>
+        <p class="text-sm text-base-content/70">
+          An Open Ranking (ORE) provider. Pick a known provider or enter another
+          URL.
+        </p>
+        <ServerInput
+          kind="http"
+          value={props.draft.openRankingProvider}
+          onChange={(url) => props.setDraft("openRankingProvider", url)}
+          defaultValue={DEFAULT_OPEN_RANKING_PROVIDER_URL}
+          placeholder="https://ranking.example.com"
+          label="Open Ranking provider URL"
+          suggestions={OPEN_RANKING_PROVIDER_URLS}
+        />
       </Show>
     </>
   );

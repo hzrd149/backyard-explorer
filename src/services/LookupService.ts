@@ -15,16 +15,13 @@ import { SimplePool } from "nostr-tools/pool";
 import {
   DEFAULT_NIP50_RELAY,
   DEFAULT_OPEN_RANKING_PROVIDER_URL,
+  RELATR_DEFAULT_RELAYS,
+  RELATR_SERVER_PUBKEY,
   getLookupProviders,
   getConfig,
   type Config,
   type LookupProviderId,
 } from "./ConfigService";
-
-/** Default Relatr server (ContextVM MCP over Nostr) */
-const RELATR_SERVER_PUBKEY =
-  "750682303c9f0ddad75941b49edc9d46e3ed306b9ee3335338a21a3e404c5fa3";
-const RELATR_DEFAULT_RELAYS = ["wss://relay.contextvm.org"];
 
 /**
  * Client for the Relatr trust-scored profile search server, which speaks

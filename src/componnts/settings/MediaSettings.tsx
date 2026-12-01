@@ -8,7 +8,9 @@ import {
   saveBlobPins,
 } from "../../services/BlobPins";
 import type { SettingsDraft } from "./SettingsDraft";
-import { Field, SettingsGroup, ToggleField } from "./SettingsFields";
+import { SettingsGroup, ToggleField } from "./SettingsFields";
+import { ServerInput } from "./ServerInputs";
+import { getDetectedBlossomProxy } from "../../services/ConfigService";
 
 export default function MediaSettings(props: {
   draft: SettingsDraft;
@@ -62,23 +64,18 @@ export default function MediaSettings(props: {
     <>
       <SettingsGroup
         title="Blossom proxy"
-        description="A Blossom server that caches media files by hash, so media keeps loading after its original server goes away."
+        description="A Blossom server that caches media files by hash, so media keeps loading after its original server goes away. A server on localhost:24242 is detected automatically."
       >
-        <Field
-          label="Proxy URL"
-          optional
-          hint="A server on localhost:24242 is detected automatically."
-        >
-          <input
-            type="text"
-            placeholder="http://localhost:24242"
-            class="input input-bordered w-full"
-            value={props.draft.blossomProxy}
-            onInput={(e) =>
-              props.setDraft("blossomProxy", e.currentTarget.value)
-            }
-          />
-        </Field>
+        <ServerInput
+          kind="http"
+          value={props.draft.blossomProxy}
+          onChange={(url) => props.setDraft("blossomProxy", url)}
+          defaultValue={getDetectedBlossomProxy()}
+          defaultBadge="Detected"
+          emptyText="No proxy. Media loads straight from the servers it was posted to."
+          placeholder="https://blossom.example.com"
+          label="Blossom proxy URL"
+        />
       </SettingsGroup>
 
       <SettingsGroup
