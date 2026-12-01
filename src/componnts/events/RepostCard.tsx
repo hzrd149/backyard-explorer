@@ -1,5 +1,7 @@
 import type { NostrEvent } from "nostr-tools";
-import { createSignal, createEffect } from "solid-js";
+import { createSignal, onCleanup } from "solid-js";
+import { eventStore, LOAD_TIMEOUT } from "../../services/Nostr";
+import { use$ } from "../../services/Reactive";
 import UserAvatar from "../UserAvatar";
 import UserName from "../UserName";
 import EventCard from "./EventCard";
@@ -14,12 +16,6 @@ interface RepostCardProps {
 }
 
 export default function RepostCard(props: RepostCardProps) {
-  const [repostedEvent, setRepostedEvent] = createSignal<NostrEvent | null>(
-    null,
-  );
-  const [loading, setLoading] = createSignal(false);
-  const [error, setError] = createSignal<string | null>(null);
-
   const formatDate = (timestamp: number) => {
     return new Date(timestamp * 1000).toLocaleString();
   };
@@ -36,52 +32,26 @@ export default function RepostCard(props: RepostCardProps) {
     return eventPointer?.author || null;
   };
 
-  // Try to parse embedded event from content using applesauce-core helper
-  const parseEmbeddedEvent = () => {
-    return getEmbededSharedEvent(props.repost);
-  };
-
-  // Fetch event from nostrdb if not embedded
-  const fetchRepostedEvent = async (eventId: string) => {
-    if (!window.nostrdb) {
-      setError("NostrDB not available");
-      return;
-    }
-
-    setLoading(true);
-    setError(null);
-
-    try {
-      const event = await window.nostrdb.event(eventId);
-      if (event) {
-        setRepostedEvent(event);
-      } else {
-        setError("Event not found");
-      }
-    } catch (err) {
-      setError("Failed to fetch event");
-      console.error("Error fetching reposted event:", err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  createEffect(() => {
-    // First try to parse embedded event
-    const embeddedEvent = parseEmbeddedEvent();
-    if (embeddedEvent) {
-      setRepostedEvent(embeddedEvent);
-      return;
-    }
-
-    // If no embedded event, try to fetch from nostrdb
-    const eventId = getRepostedEventId();
-    if (eventId) {
-      fetchRepostedEvent(eventId);
-    } else {
-      setError("No event ID found in repost");
-    }
+  // A repost usually carries the event; otherwise the store loads it by
+  // pointer, from the local relays first and then the pointer's relay hints
+  const embedded = () => getEmbededSharedEvent(props.repost);
+  const loaded = use$(() => {
+    if (embedded()) return undefined;
+    const pointer = getSharedEventPointer(props.repost);
+    return pointer ? eventStore.event(pointer) : undefined;
   });
+  const repostedEvent = () => embedded() ?? loaded();
+
+  const [gaveUp, setGaveUp] = createSignal(false);
+  const timer = setTimeout(() => setGaveUp(true), LOAD_TIMEOUT);
+  onCleanup(() => clearTimeout(timer));
+  const loading = () => !repostedEvent() && !gaveUp() && !error();
+  const error = () =>
+    !embedded() && !getSharedEventPointer(props.repost)
+      ? "No event ID found in repost"
+      : !repostedEvent() && gaveUp()
+        ? "Event not found"
+        : null;
 
   const repostedEventId = getRepostedEventId();
   const repostedEventAuthor = getRepostedEventAuthor();

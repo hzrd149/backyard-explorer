@@ -1,5 +1,6 @@
 import {
   DEFAULT_LOCAL_RELAYS,
+  DEFAULT_LOOKUP_RELAYS,
   DEFAULT_LOOKUP_PROVIDERS,
   type Config,
   type LookupProviderId,
@@ -45,6 +46,8 @@ export const LOOKUP_PROVIDERS: Record<
  */
 export interface SettingsDraft {
   localRelays: string[];
+  /** Empty while the default lookup relays are used */
+  lookupRelays: string[];
   blossomProxy: string;
   autoPinMedia: boolean;
   autoTrustMedia: boolean;
@@ -73,6 +76,9 @@ export function draftFromConfig(
     localRelays: sameList(config.localRelays, DEFAULT_LOCAL_RELAYS)
       ? []
       : [...(config.localRelays ?? [])],
+    lookupRelays: sameList(config.lookupRelays, DEFAULT_LOOKUP_RELAYS)
+      ? []
+      : [...(config.lookupRelays ?? [])],
     blossomProxy: config.blossomProxy || "",
     autoPinMedia: config.autoPinMedia !== false,
     autoTrustMedia: config.autoTrustMedia !== false,
@@ -99,6 +105,7 @@ export function configFromDraft(draft: SettingsDraft): Config {
   const isEnabled = (id: LookupProviderId) => enabledProviders.includes(id);
 
   const localRelays = [...draft.localRelays];
+  const lookupRelays = [...draft.lookupRelays];
   const relatrRelays = [...draft.relatrRelays];
   const relatrPubkey = draft.relatrPubkey.trim();
 
@@ -106,6 +113,7 @@ export function configFromDraft(draft: SettingsDraft): Config {
     // Unset (not omitted, which would keep the old list when merged) so an
     // empty list falls back to the app's default local relay
     localRelays: localRelays.length > 0 ? localRelays : undefined,
+    lookupRelays: lookupRelays.length > 0 ? lookupRelays : undefined,
     primal: isEnabled("primal")
       ? { cache: draft.primalCache.trim() || undefined }
       : undefined,

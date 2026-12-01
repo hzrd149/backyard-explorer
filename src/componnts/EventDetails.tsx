@@ -10,6 +10,7 @@ import { Portal } from "solid-js/web";
 import type { NostrEvent } from "nostr-tools";
 import { nip19 } from "nostr-tools";
 import { getThreadInfo, loadThreadRoot } from "../services/ThreadService";
+import { loadEvent } from "../services/Nostr";
 import { getEventBlobHashes, type BlobRef } from "../services/BlobHashes";
 import { getBlossomProxyUrl } from "../services/ConfigService";
 import { deepLink } from "../services/DeepLinks";
@@ -68,7 +69,7 @@ function addressSearch(event: NostrEvent): string {
   return `t:"${coordinate.replace(/["\\]/g, "\\$&")}"`;
 }
 
-/** The events this one replies to, nearest first, from the local database only */
+/** The events this one replies to, nearest first, loaded through the event store */
 async function loadAncestors(event: NostrEvent): Promise<NostrEvent[]> {
   const chain: NostrEvent[] = [];
   const seen = new Set([event.id]);
@@ -78,9 +79,9 @@ async function loadAncestors(event: NostrEvent): Promise<NostrEvent[]> {
     const info = getThreadInfo(next);
     let parent: NostrEvent | undefined;
     if (info.parent && !seen.has(info.parent)) {
-      parent = await window.nostrdb.event(info.parent).catch(() => undefined);
+      parent = await loadEvent({ id: info.parent });
     }
-    // Missing parent: jump to the conversation root if it is stored
+    // Missing parent: jump to the conversation root if it can be found
     if (!parent && next === event) parent = await loadThreadRoot(info.root);
     if (!parent || seen.has(parent.id)) break;
     seen.add(parent.id);

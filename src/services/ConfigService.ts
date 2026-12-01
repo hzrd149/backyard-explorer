@@ -7,6 +7,13 @@ const LOCAL_BLOSSOM_PROBE_TIMEOUT = 1_000;
 /** Default local relay the app routes window.nostrdb requests to */
 export const DEFAULT_LOCAL_RELAYS = ["ws://localhost:4869/"];
 
+/** Relays asked for events and profiles the local relays don't have */
+export const DEFAULT_LOOKUP_RELAYS = [
+  "wss://purplepag.es/",
+  "wss://indexer.coracle.social/",
+  "wss://relay.ditto.pub/",
+];
+
 export const DEFAULT_NIP50_RELAY = "wss://relay.ditto.pub";
 export const DEFAULT_OPEN_RANKING_PROVIDER_URL =
   "https://ranking.vertexlab.io/";
@@ -31,6 +38,8 @@ export type LookupProviderId =
   "primal" | "local" | "nip50" | "relatr" | "openranking";
 
 export type Config = Partial<NostrDBConfig> & {
+  /** Relays the event loader asks once the local relays and relay hints come up empty */
+  lookupRelays?: string[];
   blossomProxy?: string;
   /** Pin and cache media without a hash the first time it loads (default on) */
   autoPinMedia?: boolean;
@@ -104,6 +113,7 @@ export function saveConfig(config: Config): void {
     const serializable: Config = {};
 
     if (config.localRelays) serializable.localRelays = config.localRelays;
+    if (config.lookupRelays) serializable.lookupRelays = config.lookupRelays;
     if (config.lookupProviders)
       serializable.lookupProviders = config.lookupProviders;
     if (config.primal) serializable.primal = config.primal;
@@ -123,6 +133,12 @@ export function saveConfig(config: Config): void {
 /** Get current configuration */
 export function getConfig(): Config {
   return window.nostrdbConfig || loadConfig();
+}
+
+/** The relays to look up missing events and profiles on */
+export function getLookupRelays(): string[] {
+  const relays = getConfig().lookupRelays;
+  return relays?.length ? relays : DEFAULT_LOOKUP_RELAYS;
 }
 
 /** Get the ordered list of enabled lookup providers */

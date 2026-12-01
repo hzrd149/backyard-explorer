@@ -11,7 +11,6 @@ import {
 } from "applesauce-extra";
 import type { NostrEvent } from "nostr-tools";
 import type { ProfilePointer } from "nostr-tools/nip19";
-import { SimplePool } from "nostr-tools/pool";
 import {
   DEFAULT_NIP50_RELAY,
   DEFAULT_OPEN_RANKING_PROVIDER_URL,
@@ -22,6 +21,8 @@ import {
   type Config,
   type LookupProviderId,
 } from "./ConfigService";
+import { lastValueFrom, toArray } from "rxjs";
+import { eventStore, pool } from "./Nostr";
 
 /**
  * Client for the Relatr trust-scored profile search server, which speaks
@@ -95,8 +96,12 @@ function getRelatrClient(config: Config): RelatrClient {
   return relatrClient;
 }
 
-/** Store kind 0 profile events in the local database so they can be rendered */
+/**
+ * Keep found kind 0 profiles: in the event store so they render right away,
+ * and in the local database for next time
+ */
 async function storeProfileEvents(events: NostrEvent[]): Promise<void> {
+  for (const event of events) eventStore.add(event);
   const db = window.nostrdb;
   if (!db) return;
   await Promise.allSettled(events.map((event) => db.add(event)));
@@ -162,21 +167,15 @@ async function nip50Lookup(
 ): Promise<ProfilePointer[]> {
   const relay = config.nip50?.relay || DEFAULT_NIP50_RELAY;
 
-  const pool = new SimplePool();
-  try {
-    const events = await pool.querySync([relay], {
-      kinds: [0],
-      search: query,
-      limit,
-    });
-    await storeProfileEvents(events);
-    return dedupeProfiles(events).map((event) => ({
-      pubkey: event.pubkey,
-      relays: [relay],
-    }));
-  } finally {
-    pool.close([relay]);
-  }
+  const events = await lastValueFrom(
+    pool.request([relay], { kinds: [0], search: query, limit }).pipe(toArray()),
+    { defaultValue: [] },
+  );
+  await storeProfileEvents(events);
+  return dedupeProfiles(events).map((event) => ({
+    pubkey: event.pubkey,
+    relays: [relay],
+  }));
 }
 
 /** Lookup users using the Relatr (ContextVM MCP) server */

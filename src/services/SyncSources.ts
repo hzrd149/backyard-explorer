@@ -56,7 +56,7 @@ export async function defaultPubkeyLabels(
   const labels = new Map<string, string>();
   await Promise.all(
     pubkeys.map(async (pubkey) => {
-      const name = profileName(await loadSyncProfile(pubkey));
+      const name = profileName((await loadSyncProfile(pubkey))?.event);
       if (name) labels.set(pubkey, name);
     }),
   );

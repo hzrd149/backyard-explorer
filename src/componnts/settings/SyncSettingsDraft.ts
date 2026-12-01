@@ -3,7 +3,6 @@ import type { SyncAppConfig } from "../../services/SyncTypes";
 
 /** The sync options as edited in settings, with numbers and lists as text */
 export interface SyncSettingsDraft {
-  lookupRelays: string[];
   extraRelays: string[];
   includeKinds: string;
   excludeKinds: string;
@@ -22,7 +21,6 @@ export interface SyncSettingsDraft {
 
 export function syncDraftFromConfig(config: SyncAppConfig): SyncSettingsDraft {
   return {
-    lookupRelays: [...config.lookupRelays],
     extraRelays: [...config.extraRelays],
     includeKinds: config.kinds.include?.join(", ") ?? "",
     excludeKinds: config.kinds.exclude.join(", "),
@@ -71,7 +69,6 @@ export function syncConfigFromDraft(
   const include = kinds(draft.includeKinds, "Kinds to sync");
   return parseSyncConfig({
     ...current,
-    lookupRelays: draft.lookupRelays,
     extraRelays: draft.extraRelays,
     kinds: {
       include: include.length ? include : null,

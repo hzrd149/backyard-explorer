@@ -1,18 +1,22 @@
 import type { NostrEvent } from "nostr-tools";
 import {
+  createEffect,
   createMemo,
-  createResource,
   createSignal,
   For,
   Match,
+  on,
+  onCleanup,
   Show,
   Switch,
 } from "solid-js";
 import {
   getThreadInfo,
-  loadThreadRoot,
+  rootPointer,
   type ThreadRoot,
 } from "../../services/ThreadService";
+import { eventStore, LOAD_TIMEOUT } from "../../services/Nostr";
+import { use$ } from "../../services/Reactive";
 import EventCard from "../events/EventCard";
 import RichContent from "../RichContent";
 import UserAvatar from "../UserAvatar";
@@ -73,18 +77,28 @@ export default function ThreadsDisplay(props: DisplayProps) {
 
 function ConversationCard(props: { conversation: Conversation }) {
   const root = () => props.conversation.root;
-  // The root may be one of the results, otherwise look for it in the local database
+  // The root may be one of the results, otherwise the store loads it
   const loadedRoot = () => {
     const r = root();
     return r.type === "event"
       ? props.conversation.events.find((e) => e.id === r.id)
       : undefined;
   };
-  const [storedRoot] = createResource(
-    () => (loadedRoot() ? undefined : root()),
-    loadThreadRoot,
-  );
+  const storedRoot = use$(() => {
+    if (loadedRoot()) return undefined;
+    const pointer = rootPointer(root());
+    return pointer ? eventStore.event(pointer) : undefined;
+  });
   const rootEvent = () => loadedRoot() ?? storedRoot();
+  // The store only says what it has, so stop showing progress after a while
+  const [gaveUp, setGaveUp] = createSignal(false);
+  createEffect(
+    on(root, () => {
+      setGaveUp(false);
+      const timer = setTimeout(() => setGaveUp(true), LOAD_TIMEOUT);
+      onCleanup(() => clearTimeout(timer));
+    }),
+  );
   const replies = () =>
     props.conversation.events.filter((e) => e !== loadedRoot());
 
@@ -94,7 +108,10 @@ function ConversationCard(props: { conversation: Conversation }) {
         <Show
           when={rootEvent()}
           fallback={
-            <RootPlaceholder root={root()} loading={storedRoot.loading} />
+            <RootPlaceholder
+              root={root()}
+              loading={!!rootPointer(root()) && !gaveUp()}
+            />
           }
         >
           {(event) => (
@@ -180,9 +197,7 @@ function RootPlaceholder(props: { root: ThreadRoot; loading: boolean }) {
             </span>
           )}
         </Match>
-        <Match when={true}>
-          The start of this thread isn't in the local database
-        </Match>
+        <Match when={true}>The start of this thread couldn't be found</Match>
       </Switch>
     </div>
   );

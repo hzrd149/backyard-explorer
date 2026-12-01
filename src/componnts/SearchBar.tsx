@@ -32,8 +32,11 @@ import {
   getHistory,
   removeFromHistory,
 } from "../services/QueryHistory";
-import { fetchProfile, getDisplayName } from "../services/ProfileService";
+import { firstLoaded, getUser } from "../services/Nostr";
 import UserAvatar from "./UserAvatar";
+
+/** How long a person suggestion waits for their profile to load */
+const PROFILE_WAIT = 1_500;
 
 interface SearchBarProps {
   onSearch: (query: string) => void;
@@ -218,10 +221,14 @@ export default function SearchBar(props: SearchBarProps) {
           const items = await Promise.all(
             results.map(async ({ pubkey }): Promise<MenuItem> => {
               const npub = npubEncode(pubkey);
-              const profile = await fetchProfile(pubkey).catch(() => null);
+              // Names show up fast from the store; an unknown one doesn't hold up the menu
+              const profile = await firstLoaded(
+                getUser(pubkey).profile$,
+                PROFILE_WAIT,
+              );
               return {
                 key: `person:${pubkey}`,
-                label: getDisplayName(profile ?? undefined, npub) ?? npub,
+                label: profile?.displayName || npub,
                 detail: `${npub.slice(0, 12)}…`,
                 pubkey,
                 insert: `${target.token.field}:${npub}`,

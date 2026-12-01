@@ -1,4 +1,9 @@
 import type { NostrEvent } from "nostr-tools";
+import type {
+  AddressPointer,
+  EventPointer,
+} from "applesauce-core/helpers/pointers";
+import { loadEvent } from "./Nostr";
 import {
   getCommentReplyPointer,
   getCommentRootPointer,
@@ -151,26 +156,27 @@ export function getThreadInfo(event: NostrEvent): ThreadInfo {
   return info;
 }
 
-const roots = new Map<string, Promise<NostrEvent | undefined>>();
+/** A pointer to the event a conversation is about, when it is an event at all */
+export function rootPointer(
+  root: ThreadRoot,
+): EventPointer | AddressPointer | undefined {
+  if (root.type === "event") return { id: root.id };
+  if (root.type === "address")
+    return {
+      kind: root.kind,
+      pubkey: root.pubkey,
+      identifier: root.identifier,
+    };
+  return undefined;
+}
 
 /**
- * Looks up the event a conversation is about in the local database only. The
- * search never asked for it, so it is fetched separately and is often missing.
+ * Loads the event a conversation is about through the event store, which
+ * checks the local relays before asking other relays
  */
 export function loadThreadRoot(
   root: ThreadRoot,
 ): Promise<NostrEvent | undefined> {
-  if (root.type !== "event" && root.type !== "address")
-    return Promise.resolve(undefined);
-  const key = rootKey(root);
-  let request = roots.get(key);
-  if (!request) {
-    request = (
-      root.type === "event"
-        ? window.nostrdb.event(root.id)
-        : window.nostrdb.replaceable(root.kind, root.pubkey, root.identifier)
-    ).catch(() => undefined);
-    roots.set(key, request);
-  }
-  return request;
+  const pointer = rootPointer(root);
+  return pointer ? loadEvent(pointer) : Promise.resolve(undefined);
 }

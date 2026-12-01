@@ -51,8 +51,6 @@ export interface SyncTuning {
 /** Sync options as stored. Synced events always go to the app's local relays */
 export interface SyncAppConfig {
   version: 1;
-  /** Relays used to discover kind-10002 NIP-65 relay lists, profiles and lists */
-  lookupRelays: string[];
   /** Source relays always queried in addition to discovered outboxes */
   extraRelays: string[];
   kinds: {

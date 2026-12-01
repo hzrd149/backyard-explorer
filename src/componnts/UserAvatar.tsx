@@ -1,5 +1,6 @@
-import { createEffect, createSignal } from "solid-js";
-import { fetchProfile, getProfilePicture } from "../services/ProfileService";
+import { createSignal, on, createEffect } from "solid-js";
+import { getUser } from "../services/Nostr";
+import { use$ } from "../services/Reactive";
 
 interface UserAvatarProps {
   pubkey: string;
@@ -7,26 +8,12 @@ interface UserAvatarProps {
   class?: string;
 }
 
+/** A user's profile picture, as soon as the store has their profile */
 export default function UserAvatar(props: UserAvatarProps) {
-  const [profilePicture, setProfilePicture] = createSignal<string>();
-  const [isLoading, setIsLoading] = createSignal(true);
+  const picture = use$(() => getUser(props.pubkey).profile$.picture);
+  // A picture that fails to load falls back to initials until it changes
   const [hasError, setHasError] = createSignal(false);
-
-  createEffect(async () => {
-    setIsLoading(true);
-    setHasError(false);
-
-    try {
-      const profile = await fetchProfile(props.pubkey);
-      const picture = getProfilePicture(profile ?? undefined);
-      setProfilePicture(picture);
-    } catch (error) {
-      console.error("Failed to load avatar for", props.pubkey, error);
-      setHasError(true);
-    } finally {
-      setIsLoading(false);
-    }
-  });
+  createEffect(on(picture, () => setHasError(false)));
 
   const getSizeClasses = () => {
     switch (props.size) {
@@ -53,15 +40,13 @@ export default function UserAvatar(props: UserAvatarProps) {
   return (
     <div class={`avatar ${getSizeClasses()} ${props.class || ""}`}>
       <div class="rounded-full bg-base-300 flex items-center justify-center">
-        {isLoading() ? (
-          <span class="loading loading-spinner loading-sm"></span>
-        ) : hasError() || !profilePicture() ? (
+        {hasError() || !picture() ? (
           <div class="text-base-content/70 font-mono text-xs">
             {getInitials()}
           </div>
         ) : (
           <img
-            src={profilePicture()!}
+            src={picture()!}
             alt={`Avatar for ${props.pubkey.slice(0, 8)}...`}
             loading="lazy"
             decoding="async"

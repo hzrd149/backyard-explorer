@@ -1,7 +1,7 @@
-import { createSignal, createEffect } from "solid-js";
-import { fetchProfile, getDisplayName } from "../services/ProfileService";
 import { npubEncode } from "nostr-tools/nip19";
 import { useSearch } from "../context/SearchContext";
+import { getUser } from "../services/Nostr";
+import { use$ } from "../services/Reactive";
 
 interface UserNameProps {
   pubkey: string;
@@ -11,48 +11,17 @@ interface UserNameProps {
   clickable?: boolean;
 }
 
+/** A user's display name, from their profile as soon as the store has it */
 export default function UserName(props: UserNameProps) {
-  const [displayName, setDisplayName] = createSignal<string>();
-  const [isLoading, setIsLoading] = createSignal(true);
-  const [hasError, setHasError] = createSignal(false);
   const { appendToSearch } = useSearch();
-
-  createEffect(async () => {
-    setIsLoading(true);
-    setHasError(false);
-
-    try {
-      const profile = await fetchProfile(props.pubkey);
-      const name = getDisplayName(
-        profile ?? undefined,
-        npubEncode(props.pubkey),
-      );
-      setDisplayName(name ?? "");
-    } catch (error) {
-      console.error("Failed to load name for", props.pubkey, error);
-      setHasError(true);
-      setDisplayName("Unknown");
-    } finally {
-      setIsLoading(false);
-    }
-  });
-
-  const getFallbackName = () => {
-    // Use first 8 characters of pubkey as fallback
-    return `${props.pubkey.slice(0, 8)}...`;
-  };
+  const profile = use$(() => getUser(props.pubkey).profile$);
 
   const getDisplayText = () => {
-    if (isLoading()) return "Loading...";
-    if (hasError()) return getFallbackName();
-
-    let name = displayName();
-
-    // Truncate if maxLength is specified
-    if (props.maxLength && name && name.length > props.maxLength) {
+    // The start of their npub stands in until (or unless) a profile loads
+    let name =
+      profile()?.displayName || `${npubEncode(props.pubkey).slice(0, 12)}…`;
+    if (props.maxLength && name.length > props.maxLength)
       name = name.slice(0, props.maxLength) + "...";
-    }
-
     return name;
   };
 
@@ -77,7 +46,7 @@ export default function UserName(props: UserNameProps) {
   return (
     <span class={props.class || ""}>
       <span
-        class={`${isLoading() ? "text-base-content/50" : ""} ${props.clickable !== false ? "cursor-pointer hover:text-primary hover:underline" : ""}`}
+        class={`${profile() ? "" : "text-base-content/60"} ${props.clickable !== false ? "cursor-pointer hover:text-primary hover:underline" : ""}`}
         onClick={handleClick}
       >
         {getDisplayText()}

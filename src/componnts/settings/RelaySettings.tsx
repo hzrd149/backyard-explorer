@@ -1,5 +1,8 @@
 import type { SetStoreFunction } from "solid-js/store";
-import { DEFAULT_LOCAL_RELAYS } from "../../services/ConfigService";
+import {
+  DEFAULT_LOCAL_RELAYS,
+  DEFAULT_LOOKUP_RELAYS,
+} from "../../services/ConfigService";
 import type { SettingsDraft } from "./SettingsDraft";
 import { SettingsGroup } from "./SettingsFields";
 import { ServerListInput } from "./ServerInputs";
@@ -26,13 +29,13 @@ export default function RelaySettings(props: {
 
       <SettingsGroup
         title="Lookup relays"
-        description="Used by sync to find which relays people publish to (NIP-65), and to load their profiles and lists."
+        description="Asked for profiles, relay lists and events the local relays don't have. The defaults are used while the list is empty."
       >
         <ServerListInput
           kind="relay"
-          values={props.draft.sync.lookupRelays}
-          onChange={(relays) => props.setDraft("sync", "lookupRelays", relays)}
-          emptyText="No lookup relays. Sync searches only its extra relays."
+          values={props.draft.lookupRelays}
+          onChange={(relays) => props.setDraft("lookupRelays", relays)}
+          defaults={DEFAULT_LOOKUP_RELAYS}
           placeholder="wss://purplepag.es"
           label="Add a lookup relay"
         />

@@ -30,7 +30,8 @@ import {
   takeUntil,
   toArray,
 } from "rxjs";
-import { loadSyncOutboxes, relayAuthOptions, syncPool } from "./SyncNostr";
+import { pool } from "./Nostr";
+import { loadSyncOutboxes, relayAuthOptions } from "./SyncNostr";
 import { resolveTargets } from "./SyncSources";
 import type {
   AuthorSyncResult,
@@ -415,7 +416,7 @@ async function loadInventory(
   const store = archiveStore();
   try {
     const { events, status } = await runLoader(
-      syncPool,
+      pool,
       store,
       [relay],
       filter,
@@ -503,7 +504,7 @@ async function syncBatch(
         relays: tasks.length,
       });
 
-      const loader = createSyncLoader({ eventStore: store, pool: syncPool });
+      const loader = createSyncLoader({ eventStore: store, pool: pool });
       await lastValueFrom(
         from(tasks).pipe(
           mergeMap(
@@ -551,12 +552,10 @@ async function syncBatch(
                   .missing(config.destinations, event.id)
                   .map(async (relay) => {
                     try {
-                      const response = await syncPool
-                        .relay(relay)
-                        .publish(event, {
-                          timeout: config.sync.timeoutMs,
-                          ...relayAuthOptions(config),
-                        });
+                      const response = await pool.relay(relay).publish(event, {
+                        timeout: config.sync.timeoutMs,
+                        ...relayAuthOptions(config),
+                      });
                       if (!response.ok)
                         throw new Error(
                           response.message || "relay rejected event",

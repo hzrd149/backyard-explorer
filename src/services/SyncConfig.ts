@@ -22,11 +22,6 @@ export const DEFAULT_BATCH_SIZE = 200;
 export function defaultSyncConfig(): SyncAppConfig {
   return {
     version: 1,
-    lookupRelays: [
-      "wss://purplepag.es",
-      "wss://indexer.coracle.social",
-      "wss://relay.ditto.pub",
-    ],
     extraRelays: [],
     kinds: { include: null, exclude: [] },
     sync: {
@@ -192,7 +187,6 @@ export function parseSyncConfig(value: unknown): SyncAppConfig {
 
   return {
     version: 1,
-    lookupRelays: relayList(root.lookupRelays, "lookupRelays"),
     extraRelays: relayList(root.extraRelays, "extraRelays"),
     kinds: { include, exclude },
     sync: {

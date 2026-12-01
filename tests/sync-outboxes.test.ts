@@ -1,23 +1,22 @@
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools";
 import { describe, expect, it } from "vitest";
 import { defaultSyncConfig } from "../src/services/SyncConfig";
+import { eventStore } from "../src/services/Nostr";
 import {
   configureSyncNostr,
   loadSyncOutboxes,
-  syncEventStore,
 } from "../src/services/SyncNostr";
 
 describe("loadSyncOutboxes", () => {
   it("reads outboxes through the User cast and gives up on missing lists", async () => {
-    // No relays to ask, and a short wait for lists that never arrive
+    // No lookup relays are set in tests, and lists that never arrive are waited for briefly
     const config = defaultSyncConfig();
-    config.lookupRelays = [];
     config.sync.timeoutMs = 50;
     configureSyncNostr({ ...config, destinations: [] });
 
     const key = generateSecretKey();
     const listed = getPublicKey(key);
-    syncEventStore.add(
+    eventStore.add(
       finalizeEvent(
         {
           kind: 10002,
