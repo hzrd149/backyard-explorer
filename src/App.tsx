@@ -177,6 +177,7 @@ function App() {
           section={sync.section() ?? ""}
           open={sync.open}
           backTo={sync.backTo}
+          openSettings={() => settings.open("sync")}
         />
       </Show>
 

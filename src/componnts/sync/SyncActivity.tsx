@@ -36,7 +36,10 @@ function createNow(interval = 5_000) {
   return now;
 }
 
-export default function SyncActivity(props: { onAddSources: () => void }) {
+export default function SyncActivity(props: {
+  onAddSources: () => void;
+  onOpenSettings: () => void;
+}) {
   const now = createNow();
   const run = () => syncStore.run;
 
@@ -85,7 +88,7 @@ export default function SyncActivity(props: { onAddSources: () => void }) {
         <CurrentRun now={now()} />
       </Show>
 
-      <AutoSyncStatus now={now()} />
+      <AutoSyncStatus now={now()} onOpenSettings={props.onOpenSettings} />
       <SyncOnce />
 
       <Show when={run()?.batches.length}>
@@ -249,12 +252,20 @@ function MediaLine(props: { media?: MediaProgress }) {
   );
 }
 
-function AutoSyncStatus(props: { now: number }) {
+function AutoSyncStatus(props: { now: number; onOpenSettings: () => void }) {
   return (
     <p class="text-sm text-base-content/70">
       <Show
         when={syncStore.nextAutoSync}
-        fallback="Automatic sync is off. Turn it on under Options."
+        fallback={
+          <>
+            Automatic sync is off.{" "}
+            <button type="button" class="link" onClick={props.onOpenSettings}>
+              Turn it on in sync settings
+            </button>
+            .
+          </>
+        }
       >
         {(next) => (
           <>

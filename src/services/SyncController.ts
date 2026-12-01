@@ -7,7 +7,6 @@ import {
 } from "./ConfigService";
 import { type MediaCacheStats, SyncMediaCache } from "./SyncMediaCache";
 import {
-  defaultSyncConfig,
   loadSyncConfig,
   loadSyncState,
   parseSyncConfig,
@@ -191,11 +190,6 @@ function setConfig(config: SyncAppConfig): void {
   setStore("config", reconcile(saved));
   configureSyncNostr(saved);
   scheduleAutoSync();
-}
-
-/** Validates and saves new settings; throws with the first problem found */
-export function updateSyncConfig(config: SyncAppConfig): void {
-  setConfig(parseSyncConfig(config));
 }
 
 function saveState(state: SyncState): void {
@@ -721,14 +715,6 @@ export function importSyncState(text: string): number {
 export function clearSyncCursors(): void {
   saveState({ version: 1, cursors: {} });
   log("Cursors cleared.");
-}
-
-/** Restores the default settings, keeping sources */
-export function resetSyncSettings(): void {
-  setConfig({
-    ...defaultSyncConfig(defaultDestination()),
-    sources: store.config.sources,
-  });
 }
 
 // ---- Automatic sync ----

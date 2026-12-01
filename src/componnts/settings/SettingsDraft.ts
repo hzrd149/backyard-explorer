@@ -4,6 +4,12 @@ import {
   type Config,
   type LookupProviderId,
 } from "../../services/ConfigService";
+import type { SyncAppConfig } from "../../services/SyncTypes";
+import {
+  defaultSyncDestination,
+  syncDraftFromConfig,
+  type SyncSettingsDraft,
+} from "./SyncSettingsDraft";
 
 /** Lookup providers in the order settings list them when none are configured */
 export const LOOKUP_PROVIDERS: Record<
@@ -50,9 +56,14 @@ export interface SettingsDraft {
   relatrPubkey: string;
   relatrRelays: string[];
   openRankingProvider: string;
+  /** Sync options, stored apart from the rest of the config */
+  sync: SyncSettingsDraft;
 }
 
-export function draftFromConfig(config: Config): SettingsDraft {
+export function draftFromConfig(
+  config: Config,
+  syncConfig: SyncAppConfig,
+): SettingsDraft {
   const enabled = config.lookupProviders || DEFAULT_LOOKUP_PROVIDERS;
   const disabled = (Object.keys(LOOKUP_PROVIDERS) as LookupProviderId[]).filter(
     (id) => !enabled.includes(id),
@@ -75,6 +86,10 @@ export function draftFromConfig(config: Config): SettingsDraft {
     relatrPubkey: config.relatr?.pubkey || "",
     relatrRelays: [...(config.relatr?.relays ?? [])],
     openRankingProvider: config.openRanking?.provider || "",
+    sync: syncDraftFromConfig(
+      syncConfig,
+      defaultSyncDestination(config.localRelays ?? []),
+    ),
   };
 }
 

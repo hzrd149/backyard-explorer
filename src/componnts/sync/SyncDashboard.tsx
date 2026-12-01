@@ -7,14 +7,12 @@ import {
   syncStore,
 } from "../../services/SyncController";
 import SyncActivity from "./SyncActivity";
-import SyncOptions from "./SyncOptions";
 import SyncSourcesPanel from "./SyncSourcesPanel";
 import { Icon, SYNC_ICON } from "./SyncShared";
 
 const TABS = [
   { id: "", label: "Activity" },
   { id: "sources", label: "Sources" },
-  { id: "options", label: "Options" },
 ] as const;
 
 /**
@@ -26,6 +24,8 @@ export default function SyncDashboard(props: {
   section: string;
   open: (section: string, mode: "push" | "replace") => void;
   backTo: (section: string | undefined) => void;
+  /** Opens the sync category of settings */
+  openSettings: () => void;
 }) {
   const tab = () => TABS.find((t) => t.id === props.section) ?? TABS[0];
   scheduleAutoSync();
@@ -47,10 +47,12 @@ export default function SyncDashboard(props: {
   const running = () => !!syncStore.run?.running;
   const panels = {
     "": () => (
-      <SyncActivity onAddSources={() => props.open("sources", "replace")} />
+      <SyncActivity
+        onAddSources={() => props.open("sources", "replace")}
+        onOpenSettings={props.openSettings}
+      />
     ),
     sources: SyncSourcesPanel,
-    options: SyncOptions,
   };
 
   return (
@@ -103,6 +105,16 @@ export default function SyncDashboard(props: {
             )}
           </For>
         </div>
+        <button
+          type="button"
+          class="btn btn-ghost"
+          onClick={props.openSettings}
+          title="Sync settings"
+          aria-label="Sync settings"
+        >
+          <Icon path="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065zM15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+          <span class="hidden sm:inline">Settings</span>
+        </button>
         <Show
           when={running()}
           fallback={

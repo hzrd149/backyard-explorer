@@ -22,6 +22,16 @@ import {
 import RelaySettings from "./RelaySettings";
 import MediaSettings from "./MediaSettings";
 import LookupSettings from "./LookupSettings";
+import SyncSettings from "./SyncSettings";
+import {
+  defaultSyncDestination,
+  syncConfigFromDraft,
+} from "./SyncSettingsDraft";
+import {
+  defaultSyncConfig,
+  loadSyncConfig,
+  saveSyncConfig,
+} from "../../services/SyncConfig";
 
 interface Category {
   id: string;
@@ -59,7 +69,33 @@ const CATEGORIES: Category[] = [
     icon: "M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z",
     component: LookupSettings,
   },
+  {
+    id: "sync",
+    label: "Sync",
+    description: "Copying tracked people's events into your local relay",
+    // Two arrows chasing each other
+    icon: "M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15",
+    component: SyncSettings,
+  },
 ];
+
+/** Whether a sync holds the cross-tab sync lock, so a reload would stop it */
+async function isSyncRunning(): Promise<boolean> {
+  try {
+    const state = await navigator.locks?.query();
+    return !!state?.held?.some((lock) => lock.name === "backyard-sync");
+  } catch {
+    return false;
+  }
+}
+
+/** Confirms reloading the app when that would stop a running sync */
+async function confirmStopSync(): Promise<boolean> {
+  return (
+    !(await isSyncRunning()) ||
+    confirm("A sync is running. Saving reloads the app and stops it. Save?")
+  );
+}
 
 const SAVED_FLAG = "backyard-settings-saved";
 
@@ -81,7 +117,10 @@ export default function SettingsView(props: {
 }) {
   const isWide = createIsWide();
 
-  const initial = draftFromConfig(getConfig());
+  const initial = draftFromConfig(
+    getConfig(),
+    loadSyncConfig(defaultSyncDestination(getConfig().localRelays ?? [])),
+  );
   const initialJson = JSON.stringify(initial);
   const [draft, setDraft] = createStore<SettingsDraft>(
     structuredClone(initial),
@@ -91,6 +130,7 @@ export default function SettingsView(props: {
 
   const [saving, setSaving] = createSignal(false);
   const [savedNotice, setSavedNotice] = createSignal(false);
+  const [saveError, setSaveError] = createSignal<string>();
 
   // Saving reloads the page, so the notice is shown by the reloaded page
   onMount(() => {
@@ -121,19 +161,52 @@ export default function SettingsView(props: {
     props.open(id, isWide() ? "replace" : "push");
   };
 
-  const save = () => {
+  const save = async () => {
+    const values = unwrap(draft);
+    setSaveError(undefined);
+    // Sync options are stored on their own; check them before anything is saved
+    let syncConfig;
+    if (JSON.stringify(values.sync) !== JSON.stringify(initial.sync)) {
+      try {
+        syncConfig = syncConfigFromDraft(
+          values.sync,
+          loadSyncConfig(),
+          defaultSyncDestination(values.localRelays),
+        );
+      } catch (error) {
+        setSaveError(
+          `Sync: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        return;
+      }
+    }
+    if (!(await confirmStopSync())) return;
+
     setSaving(true);
     sessionStorage.setItem(SAVED_FLAG, "1");
-    updateConfig(configFromDraft(unwrap(draft)));
+    if (syncConfig) saveSyncConfig(syncConfig);
+    updateConfig(configFromDraft(values));
   };
 
-  const discard = () => setDraft(structuredClone(initial));
+  const discard = () => {
+    setDraft(structuredClone(initial));
+    setSaveError(undefined);
+  };
 
-  const reset = () => {
-    if (!confirm("Reset all settings to their defaults? Pinned media is kept."))
+  const reset = async () => {
+    if (
+      !confirm(
+        "Reset all settings to their defaults? Pinned media and the people you sync are kept.",
+      )
+    )
       return;
+    if (!(await confirmStopSync())) return;
     setSaving(true);
     sessionStorage.setItem(SAVED_FLAG, "1");
+    saveSyncConfig({
+      ...defaultSyncConfig(defaultSyncDestination([])),
+      sources: loadSyncConfig().sources,
+    });
     resetConfig();
   };
 
@@ -236,7 +309,7 @@ export default function SettingsView(props: {
             <button
               type="button"
               class="btn btn-ghost w-full justify-start text-error"
-              onClick={reset}
+              onClick={() => void reset()}
               disabled={saving()}
             >
               <Icon path="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
@@ -278,7 +351,7 @@ export default function SettingsView(props: {
                   <button
                     type="button"
                     class="btn btn-primary px-4 sm:min-w-24"
-                    onClick={save}
+                    onClick={() => void save()}
                     disabled={!isDirty() || saving()}
                   >
                     <Show
@@ -306,18 +379,25 @@ export default function SettingsView(props: {
                     Discard
                   </button>
                   <span
-                    class="hidden min-w-0 truncate text-sm sm:inline"
+                    class="min-w-0 text-sm sm:inline"
                     classList={{
-                      "text-success": savedNotice() && !isDirty(),
-                      "text-base-content/60": !savedNotice() || isDirty(),
+                      hidden: !saveError(),
+                      truncate: !saveError(),
+                      "text-error": !!saveError(),
+                      "text-success":
+                        !saveError() && savedNotice() && !isDirty(),
+                      "text-base-content/60":
+                        !saveError() && (!savedNotice() || isDirty()),
                     }}
                     role="status"
+                    title={saveError()}
                   >
-                    {isDirty()
-                      ? "Unsaved changes. Saving reloads the app."
-                      : savedNotice()
-                        ? "Settings saved"
-                        : "No unsaved changes"}
+                    {saveError() ??
+                      (isDirty()
+                        ? "Unsaved changes. Saving reloads the app."
+                        : savedNotice()
+                          ? "Settings saved"
+                          : "No unsaved changes")}
                   </span>
                 </div>
               </footer>
