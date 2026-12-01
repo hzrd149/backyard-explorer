@@ -23,7 +23,6 @@ import {
 import {
   applySuggestion,
   describePlan,
-  nakCommands,
   suggest,
   tokenAtCursor,
   type CursorToken,
@@ -33,7 +32,6 @@ import {
   getHistory,
   removeFromHistory,
 } from "../services/QueryHistory";
-import { DEFAULT_LOCAL_RELAYS, getConfig } from "../services/ConfigService";
 import { fetchProfile, getDisplayName } from "../services/ProfileService";
 import UserAvatar from "./UserAvatar";
 
@@ -83,7 +81,6 @@ export default function SearchBar(props: SearchBarProps) {
   const [active, setActive] = createSignal(-1);
   const [history, setHistory] = createSignal(getHistory());
   const [people, setPeople] = createSignal<MenuItem[]>([]);
-  const [copied, setCopied] = createSignal(false);
   let input: HTMLInputElement | undefined;
   let intervalId: number | undefined;
 
@@ -186,18 +183,6 @@ export default function SearchBar(props: SearchBarProps) {
       return undefined;
     }
   });
-
-  const copyNak = async (plan: QueryPlan) => {
-    const relay = getConfig().localRelays?.[0] ?? DEFAULT_LOCAL_RELAYS[0];
-    const filters = plan.branches.map((b) => b.filter);
-    try {
-      await navigator.clipboard.writeText(nakCommands(filters, relay));
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch (error) {
-      console.error("Failed to copy:", error);
-    }
-  };
 
   // --- Completions ----------------------------------------------------------
 
@@ -496,9 +481,9 @@ export default function SearchBar(props: SearchBarProps) {
             );
           }
 
-          const { plan, lines } = current;
+          const { lines } = current;
           return (
-            <div class="mt-2 flex items-start gap-2 text-xs text-base-content/60">
+            <div class="mt-2 flex text-xs text-base-content/60">
               <div class="flex-1 min-w-0">
                 <For each={lines}>
                   {(line, index) => (
@@ -513,16 +498,6 @@ export default function SearchBar(props: SearchBarProps) {
                   )}
                 </For>
               </div>
-              <Show when={plan.branches.length > 0}>
-                <button
-                  type="button"
-                  class="btn btn-ghost btn-xs font-mono"
-                  title="Copy as nak req commands"
-                  onClick={() => copyNak(plan)}
-                >
-                  {copied() ? "copied" : "nak"}
-                </button>
-              </Show>
             </div>
           );
         }}

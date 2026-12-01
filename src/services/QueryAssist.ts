@@ -1,6 +1,6 @@
 /**
  * Editor helpers for the search box: the token under the cursor, completions for
- * it, a plain-language summary of a plan and the equivalent `nak req` command.
+ * it and a plain-language summary of a plan.
  *
  * Everything here is synchronous and free of browser APIs; person lookups for
  * `by:` / `mentions:` happen in the component.
@@ -298,34 +298,4 @@ export function describePlan(plan: QueryPlan): string[] {
     lines[lines.length - 1] += " · oldest first";
   }
   return lines;
-}
-
-// ---------------------------------------------------------------------------
-// nak
-
-const quote = (value: string) =>
-  /^[\w.:/@=+-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
-
-/** The `nak req` command for one filter */
-export function nakCommand(filter: Filter, relay: string): string {
-  const args = ["nak", "req"];
-  for (const kind of filter.kinds ?? []) args.push("-k", String(kind));
-  for (const author of filter.authors ?? []) args.push("-a", author);
-  for (const id of filter.ids ?? []) args.push("-i", id);
-  for (const [key, values] of Object.entries(filter)) {
-    if (!key.startsWith("#") || !Array.isArray(values)) continue;
-    for (const value of values)
-      args.push("-t", quote(`${key.slice(1)}=${value}`));
-  }
-  if (filter.since !== undefined) args.push("--since", String(filter.since));
-  if (filter.until !== undefined) args.push("--until", String(filter.until));
-  if (filter.limit !== undefined) args.push("-l", String(filter.limit));
-  if (filter.search) args.push("--search", quote(filter.search));
-  args.push(relay);
-  return args.join(" ");
-}
-
-/** One `nak req` line per filter */
-export function nakCommands(filters: Filter[], relay: string): string {
-  return filters.map((f) => nakCommand(f, relay)).join("\n");
 }

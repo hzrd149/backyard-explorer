@@ -2,14 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   applySuggestion,
   describePlan,
-  nakCommands,
   suggest,
   tokenAtCursor,
 } from "../src/services/QueryAssist";
 import { planQuery } from "../src/services/QueryPlanner";
 
 const NOW = new Date("2026-10-04T12:00:00Z");
-const RELAY = "ws://localhost:4869/";
 const PUBKEY =
   "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
 
@@ -96,21 +94,6 @@ describe("describePlan", () => {
   it("describes profile lookups", () => {
     expect(describePlan(planQuery("p:alice", { now: NOW }))).toEqual([
       "profiles named “alice”",
-    ]);
-  });
-});
-
-describe("nakCommands", () => {
-  it("builds one nak req per filter", () => {
-    const filters = planQuery(
-      `kind:1 #nostr by:${PUBKEY} OR "hi there" limit:5`,
-      {
-        now: NOW,
-      },
-    ).branches.map((b) => b.filter);
-    expect(nakCommands(filters, RELAY).split("\n")).toEqual([
-      `nak req -k 1 -a ${PUBKEY} -t t=nostr -l 500 ${RELAY}`,
-      `nak req -l 5 --search '"hi there"' ${RELAY}`,
     ]);
   });
 });
