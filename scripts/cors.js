@@ -3,7 +3,15 @@ import cors from "npm:cors-anywhere@0.4.4";
 const origin = Deno.env.get("CORS_ORIGIN") || "http://localhost:5173";
 const port = 42837;
 const server = cors.createServer({
-  originWhitelist: [origin],
+  handleInitialRequest(request, response) {
+    const caller = request.headers.origin;
+    if (caller === origin || /^https?:\/\/127\.0\.0\.1(:\d+)?$/.test(caller)) {
+      return false;
+    }
+    response.writeHead(403);
+    response.end("Origin is not allowed");
+    return true;
+  },
   removeHeaders: ["cookie", "cookie2", "authorization"],
 });
 
@@ -15,5 +23,5 @@ server.prependListener("request", (request) => {
 });
 
 server.listen(port, "127.0.0.1", () => {
-  console.log(`Image proxy for ${origin}: http://127.0.0.1:${port}/?url={url}`);
+  console.log(`Image proxy: http://127.0.0.1:${port}/?url={url}`);
 });

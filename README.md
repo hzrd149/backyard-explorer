@@ -14,7 +14,7 @@ With [Deno](https://deno.com/) installed, run this command from the project dire
 pnpm cors
 ```
 
-In **Settings → Media → CORS proxy template**, enter `http://127.0.0.1:42837/?url={url}`. The proxy accepts requests from `http://localhost:5173` by default. To use a different app origin, run e.g. `CORS_ORIGIN=http://localhost:4173 pnpm cors`.
+In **Settings → Media → CORS proxy template**, enter `http://127.0.0.1:42837/?url={url}`. The proxy accepts HTTP and HTTPS origins on `127.0.0.1` at any port. It also accepts `http://localhost:5173` by default; to replace that additional origin, run e.g. `CORS_ORIGIN=http://localhost:4173 pnpm cors`.
 
 ## Available Scripts
 
