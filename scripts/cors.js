@@ -1,6 +1,7 @@
 import cors from "npm:cors-anywhere@0.4.4";
 
 const origin = Deno.env.get("CORS_ORIGIN") || "http://localhost:5173";
+const port = 42837;
 const server = cors.createServer({
   originWhitelist: [origin],
   removeHeaders: ["cookie", "cookie2", "authorization"],
@@ -13,6 +14,6 @@ server.prependListener("request", (request) => {
   request.url = "/" + (source || "");
 });
 
-server.listen(8080, "127.0.0.1", () => {
-  console.log(`Image proxy for ${origin}: http://127.0.0.1:8080/?url={url}`);
+server.listen(port, "127.0.0.1", () => {
+  console.log(`Image proxy for ${origin}: http://127.0.0.1:${port}/?url={url}`);
 });
