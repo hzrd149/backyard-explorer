@@ -2,6 +2,8 @@ import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { Portal } from "solid-js/web";
 import type { MediaItem } from "../services/MediaService";
 import MediaError, { createMediaFailure } from "./previews/MediaError";
+import MediaStatusBadge from "./previews/MediaStatusBadge";
+import StatusVideo from "./previews/StatusVideo";
 
 interface LightboxState {
   items: MediaItem[];
@@ -60,6 +62,8 @@ export default function Lightbox() {
   const count = () => lightbox()?.items.length ?? 0;
 
   const [loaded, setLoaded] = createSignal(false);
+  const [image, setImage] = createSignal<HTMLImageElement>();
+  const [preview, setPreview] = createSignal<HTMLImageElement>();
   const { failure, fail, reset } = createMediaFailure();
   createEffect(
     on(current, () => {
@@ -208,6 +212,7 @@ export default function Lightbox() {
                           }
                         >
                           <img
+                            ref={setPreview}
                             src={item().thumbnail}
                             alt=""
                             class="absolute max-h-full max-w-full object-contain blur-sm"
@@ -219,12 +224,13 @@ export default function Lightbox() {
                         alt={item().alt ?? ""}
                         class="max-h-full max-w-full object-contain transition-opacity"
                         classList={{ "opacity-0 absolute": !loaded() }}
-                        ref={(el) =>
+                        ref={(el) => {
+                          setImage(el);
                           queueMicrotask(() => {
                             if (el.complete && el.naturalWidth > 0)
                               setLoaded(true);
-                          })
-                        }
+                          });
+                        }}
                         onLoad={() => setLoaded(true)}
                         onError={(e) => fail(e.currentTarget)}
                       />
@@ -232,7 +238,8 @@ export default function Lightbox() {
                   }
                 >
                   {/* Sized to fit inside the viewer at any aspect ratio, so the controls stay visible */}
-                  <video
+                  <StatusVideo
+                    mediaUrl={item().url}
                     src={item().url}
                     poster={item().thumbnail}
                     controls
@@ -242,6 +249,21 @@ export default function Lightbox() {
                     onError={(e) => fail(e.currentTarget)}
                   />
                 </Show>
+              </Show>
+              <Show when={item().kind !== "video" || failure()}>
+                <MediaStatusBadge
+                  src={
+                    !loaded() && !failure()
+                      ? (item().thumbnail ?? item().url)
+                      : item().url
+                  }
+                  element={
+                    !loaded() && !failure() && item().thumbnail
+                      ? preview()
+                      : image()
+                  }
+                  failed={!!failure()}
+                />
               </Show>
 
               <Show when={count() > 1}>
@@ -273,40 +295,49 @@ export default function Lightbox() {
             <Show when={count() > 1}>
               <div class="flex justify-center gap-2 overflow-x-auto p-3">
                 <For each={lightbox()!.items}>
-                  {(thumb, i) => (
-                    <button
-                      class="h-14 w-14 flex-none overflow-hidden rounded border-2 transition-opacity"
-                      classList={{
-                        "border-white": i() === lightbox()!.index,
-                        "border-transparent opacity-50 hover:opacity-100":
-                          i() !== lightbox()!.index,
-                      }}
-                      onClick={() => goTo(i())}
-                    >
-                      <Show
-                        when={thumb.kind !== "video" || thumb.thumbnail}
-                        fallback={
-                          <span class="flex h-full w-full items-center justify-center bg-white/10 text-white">
-                            ▶
-                          </span>
-                        }
+                  {(thumb, i) => {
+                    const [image, setImage] = createSignal<HTMLImageElement>();
+                    return (
+                      <button
+                        class="h-14 w-14 flex-none overflow-hidden rounded border-2 transition-opacity"
+                        classList={{
+                          "border-white": i() === lightbox()!.index,
+                          "border-transparent opacity-50 hover:opacity-100":
+                            i() !== lightbox()!.index,
+                        }}
+                        onClick={() => goTo(i())}
                       >
-                        <span class="relative block h-full w-full">
-                          <img
-                            src={thumb.thumbnail ?? thumb.url}
-                            alt=""
-                            loading="lazy"
-                            class="h-full w-full object-cover"
-                          />
-                          <Show when={thumb.kind === "video"}>
-                            <span class="absolute inset-0 flex items-center justify-center text-white drop-shadow">
+                        <Show
+                          when={thumb.kind !== "video" || thumb.thumbnail}
+                          fallback={
+                            <span class="flex h-full w-full items-center justify-center bg-white/10 text-white">
                               ▶
                             </span>
-                          </Show>
-                        </span>
-                      </Show>
-                    </button>
-                  )}
+                          }
+                        >
+                          <span class="relative block h-full w-full">
+                            <img
+                              ref={setImage}
+                              src={thumb.thumbnail ?? thumb.url}
+                              alt=""
+                              loading="lazy"
+                              class="h-full w-full object-cover"
+                            />
+                            <MediaStatusBadge
+                              src={thumb.thumbnail ?? thumb.url}
+                              element={image()}
+                              compact
+                            />
+                            <Show when={thumb.kind === "video"}>
+                              <span class="absolute inset-0 flex items-center justify-center text-white drop-shadow">
+                                ▶
+                              </span>
+                            </Show>
+                          </span>
+                        </Show>
+                      </button>
+                    );
+                  }}
                 </For>
               </div>
             </Show>

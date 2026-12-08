@@ -1,5 +1,4 @@
 import LazyImage from "./LazyImage";
-import ProxiedBadge from "./ProxiedBadge";
 
 interface ImagePreviewProps {
   url: string;
@@ -26,7 +25,6 @@ export default function ImagePreview(props: ImagePreviewProps) {
           placeholderClass="w-[36rem] max-w-full"
         />
       </a>
-      <ProxiedBadge src={props.url} />
     </div>
   );
 }

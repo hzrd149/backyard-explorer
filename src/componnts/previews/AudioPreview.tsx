@@ -1,4 +1,6 @@
 import { pauseWhenOffscreen } from "./createInViewport";
+import { createSignal } from "solid-js";
+import MediaStatusBadge from "./MediaStatusBadge";
 
 interface AudioPreviewProps {
   url: string;
@@ -7,11 +9,13 @@ interface AudioPreviewProps {
 }
 
 export default function AudioPreview(props: AudioPreviewProps) {
+  const [player, setPlayer] = createSignal<HTMLAudioElement>();
   return (
     <div class="bg-base-200 rounded-lg p-4">
       <div class="flex items-center gap-3">
         <div class="flex-shrink-0">
-          <div class="w-12 h-12 bg-primary rounded-lg flex items-center justify-center">
+          <div class="relative w-12 h-12 bg-primary rounded-lg flex items-center justify-center">
+            <MediaStatusBadge src={props.url} element={player()} />
             <svg
               class="w-6 h-6 text-primary-content"
               fill="currentColor"
@@ -34,14 +38,15 @@ export default function AudioPreview(props: AudioPreviewProps) {
           )}
         </div>
         <audio
-          ref={pauseWhenOffscreen}
+          ref={(el) => {
+            setPlayer(el);
+            pauseWhenOffscreen(el);
+          }}
+          src={props.url}
           controls
           preload="none"
           class="flex-shrink-0"
         >
-          <source src={props.url} type="audio/mpeg" />
-          <source src={props.url} type="audio/wav" />
-          <source src={props.url} type="audio/ogg" />
           Your browser does not support the audio element.
         </audio>
       </div>

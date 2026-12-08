@@ -25,7 +25,6 @@ import {
 import { ImagePreview, VideoPreview } from "./previews/index.ts";
 import UserName from "./UserName.tsx";
 import LazyImage from "./previews/LazyImage.tsx";
-import ProxiedBadge from "./previews/ProxiedBadge.tsx";
 import { lightboxClickHandler } from "./Lightbox.tsx";
 
 /**
@@ -126,7 +125,6 @@ function renderNode(node: Content, props: RichContentProps) {
                     placeholderClass="h-48"
                   />
                 </a>
-                <ProxiedBadge src={item.thumbnail ?? item.url} />
               </div>
             )}
           </For>

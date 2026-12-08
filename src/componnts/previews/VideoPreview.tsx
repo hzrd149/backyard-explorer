@@ -1,7 +1,8 @@
 import { createSignal, Show } from "solid-js";
 import { createInViewport, pauseWhenOffscreen } from "./createInViewport";
 import MediaError, { createMediaFailure } from "./MediaError";
-import ProxiedBadge from "./ProxiedBadge";
+import MediaStatusBadge from "./MediaStatusBadge";
+import StatusVideo from "./StatusVideo";
 
 interface VideoPreviewProps {
   url: string;
@@ -23,14 +24,18 @@ export default function VideoPreview(props: VideoPreviewProps) {
       <Show
         when={!failure()}
         fallback={
-          <MediaError
-            failure={failure()!}
-            kind="video"
-            class="aspect-video w-full"
-          />
+          <>
+            <MediaError
+              failure={failure()!}
+              kind="video"
+              class="aspect-video w-full"
+            />
+            <MediaStatusBadge src={props.url} failed />
+          </>
         }
       >
-        <video
+        <StatusVideo
+          mediaUrl={props.url}
           ref={pauseWhenOffscreen}
           src={visible() ? props.url : undefined}
           controls
@@ -42,9 +47,8 @@ export default function VideoPreview(props: VideoPreviewProps) {
           poster={visible() ? props.thumbnail || props.previewImage : undefined}
         >
           Your browser does not support the video tag.
-        </video>
+        </StatusVideo>
       </Show>
-      <ProxiedBadge src={props.url} />
     </div>
   );
 }

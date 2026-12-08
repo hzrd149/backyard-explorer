@@ -1,6 +1,7 @@
 import { createSignal, on, createEffect } from "solid-js";
 import { getUser } from "../services/Nostr";
 import { use$ } from "../services/Reactive";
+import MediaStatusBadge from "./previews/MediaStatusBadge";
 
 interface UserAvatarProps {
   pubkey: string;
@@ -13,6 +14,7 @@ export default function UserAvatar(props: UserAvatarProps) {
   const picture = use$(() => getUser(props.pubkey).profile$.picture);
   // A picture that fails to load falls back to initials until it changes
   const [hasError, setHasError] = createSignal(false);
+  const [image, setImage] = createSignal<HTMLImageElement>();
   createEffect(on(picture, () => setHasError(false)));
 
   const getSizeClasses = () => {
@@ -38,7 +40,7 @@ export default function UserAvatar(props: UserAvatarProps) {
   };
 
   return (
-    <div class={`avatar ${getSizeClasses()} ${props.class || ""}`}>
+    <div class={`avatar relative ${getSizeClasses()} ${props.class || ""}`}>
       <div class="rounded-full bg-base-300 flex items-center justify-center">
         {hasError() || !picture() ? (
           <div class="text-base-content/70 font-mono text-xs">
@@ -46,6 +48,7 @@ export default function UserAvatar(props: UserAvatarProps) {
           </div>
         ) : (
           <img
+            ref={setImage}
             src={picture()!}
             alt={`Avatar for ${props.pubkey.slice(0, 8)}...`}
             loading="lazy"
@@ -55,6 +58,12 @@ export default function UserAvatar(props: UserAvatarProps) {
           />
         )}
       </div>
+      <MediaStatusBadge
+        src={picture()}
+        element={image()}
+        failed={hasError()}
+        compact
+      />
     </div>
   );
 }

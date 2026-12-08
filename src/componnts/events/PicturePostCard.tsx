@@ -8,7 +8,6 @@ import {
   type MediaItem,
 } from "../../services/MediaService";
 import LazyImage from "../previews/LazyImage";
-import ProxiedBadge from "../previews/ProxiedBadge";
 import { lightboxClickHandler } from "../Lightbox";
 
 interface PicturePostCardProps {
@@ -124,7 +123,6 @@ export default function PicturePostCard(props: PicturePostCardProps) {
                     placeholderClass="w-[36rem] max-w-full"
                   />
                 </a>
-                <ProxiedBadge src={attachments[0].url} />
               </div>
             ) : (
               // Multiple images - display in grid
@@ -146,9 +144,6 @@ export default function PicturePostCard(props: PicturePostCardProps) {
                           class="w-full h-full rounded-lg object-cover"
                         />
                       </a>
-                      <ProxiedBadge
-                        src={attachment.thumbnail ?? attachment.url}
-                      />
                     </div>
                   )}
                 </For>

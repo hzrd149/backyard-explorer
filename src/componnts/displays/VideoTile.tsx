@@ -2,6 +2,7 @@ import { createSignal, onCleanup, Show } from "solid-js";
 import type { MediaItem } from "../../services/MediaService";
 import { createInViewport } from "../previews/createInViewport";
 import MediaError, { createMediaFailure } from "../previews/MediaError";
+import MediaStatusBadge from "../previews/MediaStatusBadge";
 
 interface VideoTileProps {
   item: MediaItem;
@@ -17,6 +18,10 @@ export default function VideoTile(props: VideoTileProps) {
   const [thumbFailed, setThumbFailed] = createSignal(false);
   const [hovered, setHovered] = createSignal(false);
   const [previewing, setPreviewing] = createSignal(false);
+  const [poster, setPoster] = createSignal<
+    HTMLImageElement | HTMLVideoElement
+  >();
+  const [preview, setPreview] = createSignal<HTMLVideoElement>();
   // Only the poster frame counts: a failed hover preview leaves the poster up
   const { failure, fail } = createMediaFailure();
 
@@ -46,6 +51,7 @@ export default function VideoTile(props: VideoTileProps) {
           fallback={
             // No usable thumbnail: show an early frame of the video itself
             <video
+              ref={setPoster}
               src={`${props.item.url}#t=0.5`}
               preload="metadata"
               muted
@@ -56,6 +62,7 @@ export default function VideoTile(props: VideoTileProps) {
           }
         >
           <img
+            ref={setPoster}
             src={thumbnail()}
             alt={props.item.alt ?? ""}
             loading="lazy"
@@ -68,6 +75,7 @@ export default function VideoTile(props: VideoTileProps) {
         {/* Muted hover preview, only fetched once the pointer rests on the tile */}
         <Show when={hovered()}>
           <video
+            ref={setPreview}
             src={props.item.url}
             muted
             loop
@@ -77,6 +85,7 @@ export default function VideoTile(props: VideoTileProps) {
             class="absolute inset-0 h-full w-full object-cover object-center transition-opacity"
             classList={{ "opacity-0": !previewing() }}
             onPlaying={() => setPreviewing(true)}
+            onError={() => setPreviewing(false)}
           />
         </Show>
       </Show>
@@ -106,6 +115,10 @@ export default function VideoTile(props: VideoTileProps) {
           />
         )}
       </Show>
+      <MediaStatusBadge
+        src={previewing() ? props.item.url : (thumbnail() ?? props.item.url)}
+        element={previewing() ? preview() : poster()}
+      />
     </span>
   );
 }

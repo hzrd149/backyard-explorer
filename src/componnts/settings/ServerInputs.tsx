@@ -15,6 +15,7 @@ import {
   shortURL,
   type ServerKind,
 } from "../../services/ServerInfo";
+import MediaStatusBadge from "../previews/MediaStatusBadge";
 
 const RELAY_ICON =
   "M5 12h14M5 12a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2M5 12a2 2 0 00-2 2v4a2 2 0 002 2h14a2 2 0 002-2v-4a2 2 0 00-2-2m-2-4h.01M17 16h.01";
@@ -25,10 +26,11 @@ const SERVER_ICON =
 function ServerIcon(props: { url: string; kind: ServerKind }) {
   const icon = from(serverIcon$(props.url, props.kind));
   const [failed, setFailed] = createSignal(false);
+  const [image, setImage] = createSignal<HTMLImageElement>();
   createEffect(on(icon, () => setFailed(false), { defer: true }));
 
   return (
-    <div class="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full bg-base-200 text-base-content/60">
+    <div class="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-base-200 text-base-content/60">
       <Show
         when={!failed() && icon()}
         fallback={
@@ -51,15 +53,22 @@ function ServerIcon(props: { url: string; kind: ServerKind }) {
       >
         {(src) => (
           <img
+            ref={setImage}
             src={src()}
             alt=""
-            class="h-full w-full object-cover"
+            class="h-full w-full rounded-full object-cover"
             loading="lazy"
             referrerpolicy="no-referrer"
             onError={() => setFailed(true)}
           />
         )}
       </Show>
+      <MediaStatusBadge
+        src={icon()}
+        element={image()}
+        failed={failed()}
+        compact
+      />
     </div>
   );
 }

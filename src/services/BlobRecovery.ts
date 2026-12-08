@@ -1,5 +1,11 @@
 import { createSignal, type Signal } from "solid-js";
-import { getBlobPin, normalizePinUrl, saveBlobPin } from "./BlobPins";
+import { createStore } from "solid-js/store";
+import {
+  getBlobPin,
+  normalizePinUrl,
+  observeBlobPin,
+  saveBlobPin,
+} from "./BlobPins";
 import { isAutoTrustEnabled } from "./ConfigService";
 
 /**
@@ -42,43 +48,29 @@ const recoveredFrom = new WeakMap<Element, { from: string; to: string }>();
  * (including while queued), `pinned` once it is trusted at a hash
  */
 export type PinState = "none" | "pinning" | "pinned";
-/** Normalized URL → pin progress */
-const pinStates = new Map<string, Signal<PinState>>();
-
-function pinStateSignal(url: string): Signal<PinState> {
-  const key = normalizePinUrl(url) ?? url;
-  let signal = pinStates.get(key);
-  if (!signal) {
-    signal = createSignal<PinState>(getBlobPin(key) ? "pinned" : "none");
-    pinStates.set(key, signal);
-  }
-  return signal;
-}
+/** Normalized URLs with a queued or running pin attempt */
+const [pinning, setPinning] = createStore<Record<string, true | undefined>>({});
 
 /** Whether a URL is unpinned, being pinned, or pinned, reactively */
 export function getPinState(url: string): PinState {
-  return pinStateSignal(url)[0]();
-}
-
-function setPinState(url: string, state: PinState): void {
-  pinStateSignal(url)[1](state);
-}
-
-/** Settle a URL's pin state after a pin attempt ended, however it ended */
-function settlePinState(url: string): void {
-  setPinState(url, getBlobPin(url) ? "pinned" : "none");
+  if (pinning[normalizePinUrl(url) ?? url]) return "pinning";
+  return observeBlobPin(url) ? "pinned" : "none";
 }
 
 export type MediaStatus = "loading" | "loaded" | "failed";
-/** src (without fragment) → whether media at it last loaded or failed */
-const statuses = new Map<string, Signal<MediaStatus>>();
+interface MediaLoad {
+  requested: string;
+  displayed: string;
+  status: MediaStatus;
+}
+// Multiple elements can request the same URL with different outcomes.
+const statuses = new WeakMap<Element, Signal<MediaLoad | undefined>>();
 
-function statusSignal(src: string): Signal<MediaStatus> {
-  const key = stripFragment(src);
-  let signal = statuses.get(key);
+function statusSignal(el: Element): Signal<MediaLoad | undefined> {
+  let signal = statuses.get(el);
   if (!signal) {
-    signal = createSignal<MediaStatus>("loading");
-    statuses.set(key, signal);
+    signal = createSignal<MediaLoad>();
+    statuses.set(el, signal);
   }
   return signal;
 }
@@ -87,8 +79,9 @@ function statusSignal(src: string): Signal<MediaStatus> {
  * Whether media at a src has loaded, reactively. Recovered media counts
  * toward the proxied src it replaced.
  */
-export function getMediaStatus(src: string): MediaStatus {
-  return statusSignal(src)[0]();
+export function getMediaLoad(el: Element | undefined, src: string) {
+  const load = el && statusSignal(el)[0]();
+  return load?.requested === stripFragment(src) ? load : undefined;
 }
 
 /** The src an element's load state is tracked under */
@@ -101,7 +94,12 @@ function statusKey(el: Element): string | undefined {
 
 function setStatus(el: Element, status: MediaStatus): void {
   const key = statusKey(el);
-  if (key) statusSignal(key)[1](status);
+  if (key)
+    statusSignal(el)[1]({
+      requested: key,
+      displayed: el.getAttribute("src")!,
+      status,
+    });
 }
 
 /** Elements whose current failure we already handled and let through */
@@ -555,11 +553,12 @@ async function mirrorWithoutHash(
  * when the browser still has them. Returns the URL to show them from.
  */
 export async function acceptPinOffer(offer: PinOffer): Promise<string> {
-  setPinState(offer.url, "pinning");
+  const key = normalizePinUrl(offer.url) ?? offer.url;
+  setPinning(key, true);
   try {
     return await pinOffer(offer);
   } finally {
-    settlePinState(offer.url);
+    setPinning(key, undefined);
   }
 }
 
@@ -648,7 +647,7 @@ async function autoPin(url: string, proxyBase: string): Promise<void> {
   } catch (error) {
     console.debug(`Could not pin ${url}`, error);
   } finally {
-    settlePinState(url);
+    setPinning(url, undefined);
   }
 }
 
@@ -666,7 +665,7 @@ function onMediaLoaded(event: Event): void {
   const proxyBase = pinCandidates.get(key);
   if (!proxyBase || getBlobPin(key)) return;
   pinAttempted.add(key);
-  setPinState(key, "pinning");
+  setPinning(key, true);
   pinQueue.push(() => autoPin(key, proxyBase));
   runPinQueue();
 }
@@ -681,5 +680,13 @@ export function installBlobRecovery(): void {
   document.addEventListener("error", onMediaError, true);
   document.addEventListener("load", onMediaLoaded, true);
   document.addEventListener("loadedmetadata", onMediaLoaded, true);
+  document.addEventListener(
+    "loadstart",
+    (event) => {
+      if (event.target instanceof HTMLMediaElement)
+        setStatus(event.target, "loading");
+    },
+    true,
+  );
   document.addEventListener("play", onMediaLoaded, true);
 }

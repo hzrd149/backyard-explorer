@@ -1,5 +1,7 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
+import { untrack } from "solid-js";
+import { createStore } from "solid-js/store";
 
 /**
  * Trust-on-first-use pins for media whose URL can't be verified by hash.
@@ -39,7 +41,7 @@ const STORE = "blob-pins";
 const HEX64 = /^[0-9a-f]{64}$/i;
 
 /** URL hash → pin */
-const pins = new Map<string, BlobPin>();
+const [pins, setPins] = createStore<Record<string, BlobPin | undefined>>({});
 let database: Promise<IDBDatabase> | undefined;
 
 /**
@@ -161,7 +163,7 @@ export async function loadBlobPins(): Promise<void> {
     );
     for (const record of all) {
       const pin = toPin(record.urlHash, record.sha256);
-      if (pin) pins.set(pin.urlHash, pin);
+      if (pin) setPins(pin.urlHash, pin);
     }
   } catch (error) {
     console.warn("Failed to load blob pins", error);
@@ -170,8 +172,13 @@ export async function loadBlobPins(): Promise<void> {
 
 /** The pin for a URL, if it has one */
 export function getBlobPin(url: string): BlobPin | undefined {
+  // Pinning the displayed URL must not trigger a new media request.
+  return untrack(() => observeBlobPin(url));
+}
+
+export function observeBlobPin(url: string): BlobPin | undefined {
   const urlHash = hashPinUrl(url);
-  return urlHash ? pins.get(urlHash) : undefined;
+  return urlHash ? pins[urlHash] : undefined;
 }
 
 /**
@@ -186,7 +193,7 @@ export async function saveBlobPin(
   const pin = urlHash && toPin(urlHash, hash);
   if (!pin) return undefined;
   await write((store) => store.put(pin));
-  pins.set(pin.urlHash, pin);
+  setPins(pin.urlHash, pin);
   return pin;
 }
 
@@ -194,17 +201,19 @@ export async function removeBlobPin(url: string): Promise<void> {
   const urlHash = hashPinUrl(url);
   if (!urlHash) return;
   await write((store) => store.delete(urlHash));
-  pins.delete(urlHash);
+  setPins(urlHash, undefined);
 }
 
 export async function clearBlobPins(): Promise<void> {
   await write((store) => store.clear());
-  pins.clear();
+  setPins(Object.keys(pins), undefined);
 }
 
 /** Every pin, in no particular order */
 export function listBlobPins(): BlobPin[] {
-  return [...pins.values()];
+  return Object.values(pins)
+    .filter((pin): pin is BlobPin => !!pin)
+    .map((pin) => ({ ...pin }));
 }
 
 /** Trust many pins at once, e.g. from an import, in one IndexedDB transaction */
@@ -213,7 +222,7 @@ export async function saveBlobPins(list: BlobPin[]): Promise<void> {
   await write((store) => {
     for (const pin of list) store.put(pin);
   });
-  for (const pin of list) pins.set(pin.urlHash, pin);
+  for (const pin of list) setPins(pin.urlHash, pin);
 }
 
 const CSV_HEADER = BLOB_PIN_COLUMNS.join(",");

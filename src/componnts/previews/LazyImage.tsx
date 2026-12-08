@@ -1,5 +1,6 @@
 import { createEffect, createSignal, on, Show } from "solid-js";
 import MediaError, { createMediaFailure } from "./MediaError";
+import MediaStatusBadge from "./MediaStatusBadge";
 
 interface LazyImageProps {
   src?: string;
@@ -19,6 +20,7 @@ interface LazyImageProps {
  * If it fails, a placeholder of the same size explains why.
  */
 export default function LazyImage(props: LazyImageProps) {
+  const [image, setImage] = createSignal<HTMLImageElement>();
   const [state, setState] = createSignal<"loading" | "loaded" | "error">(
     "loading",
   );
@@ -45,8 +47,7 @@ export default function LazyImage(props: LazyImageProps) {
   const wrapperClass = () => {
     switch (state()) {
       case "loaded":
-        // Let the image lay out as if it were a direct child of the parent
-        return "contents";
+        return "relative block h-full max-w-full has-[>.w-full]:w-full";
       case "error":
         return `relative block aspect-video ${props.placeholderClass ?? "w-full"}`;
       default:
@@ -64,6 +65,7 @@ export default function LazyImage(props: LazyImageProps) {
         loading="lazy"
         decoding="async"
         ref={(el) => {
+          setImage(el);
           // Cached images may finish before the load handler is attached
           queueMicrotask(() => {
             if (el.complete && el.naturalWidth > 0) setState("loaded");
@@ -94,6 +96,7 @@ export default function LazyImage(props: LazyImageProps) {
       <Show when={state() === "error" && failure()}>
         {(f) => <MediaError failure={f()} class="absolute inset-0" />}
       </Show>
+      <MediaStatusBadge src={src()} element={image()} />
     </span>
   );
 }
