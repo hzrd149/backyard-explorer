@@ -55,9 +55,15 @@ export default function MediaSettings(props: {
 
   const forgetPins = async () => {
     if (!confirm("Forget every media URL pinned to a hash?")) return;
-    await clearBlobPins();
-    setPinCount(listBlobPins().length);
-    setPinMessage(undefined);
+    try {
+      await clearBlobPins();
+      setPinCount(listBlobPins().length);
+      setPinMessage(undefined);
+    } catch (error) {
+      setPinMessage(
+        `Couldn't forget pins: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   };
 
   return (

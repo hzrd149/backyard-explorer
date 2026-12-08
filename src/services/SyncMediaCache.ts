@@ -32,12 +32,14 @@ type Fetch = (input: string | URL, init?: RequestInit) => Promise<Response>;
 /** Where pins are read and written; the app's media pins by default */
 export interface PinBook {
   get(url: string): string | undefined;
-  set(url: string, sha256: string): void;
+  set(url: string, sha256: string): void | Promise<void>;
 }
 
 const blobPins: PinBook = {
   get: (url) => getBlobPin(url)?.sha256,
-  set: (url, hash) => void saveBlobPin(url, hash),
+  set: async (url, hash) => {
+    await saveBlobPin(url, hash);
+  },
 };
 
 export interface BlossomReference {
@@ -428,7 +430,7 @@ export class SyncMediaCache {
         } else {
           try {
             hash = await this.#download(url);
-            this.#pins.set(url, hash);
+            await this.#pins.set(url, hash);
             this.#pinned++;
           } catch (error) {
             if (!(error instanceof UnreadableError)) throw error;

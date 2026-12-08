@@ -36,6 +36,7 @@
     "@types/leaflet": "^1.9.23",
     "@types/node": "^26.6.11",
     "daisyui": "^5.8.3",
+    "fake-indexeddb": "^6.2.9",
     "prettier": "^3.10.1",
     "typescript": "~7.0.2",
     "vite": "^8.4.0",

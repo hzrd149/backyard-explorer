@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { beforeEach, describe, expect, it } from "vitest";
+import "fake-indexeddb/auto";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   BLOB_PIN_COLUMNS,
   blobPinsToCsv,
@@ -21,7 +22,6 @@ const URL_HASH = createHash("sha256")
   .update("https://example.com/cat.jpg")
   .digest("hex");
 
-// The node test environment has no IndexedDB, so pins stay in memory
 describe("blob pins", () => {
   beforeEach(() => clearBlobPins());
 
@@ -84,8 +84,42 @@ describe("blob pin CSV", () => {
     const { pins, skipped } = parseBlobPinsCsv(csv);
     await saveBlobPins(pins);
     expect(skipped).toEqual([]);
-    expect(getBlobPin(URL)?.sha256).toBe(HASH);
-    expect(getBlobPin("https://example.com/dog.png")?.sha256).toBe(OTHER);
+    vi.resetModules();
+    const reloaded = await import("../src/services/BlobPins");
+    expect(reloaded.listBlobPins()).toEqual([]);
+    await reloaded.loadBlobPins();
+    expect(reloaded.getBlobPin(URL)?.sha256).toBe(HASH);
+    expect(reloaded.getBlobPin("https://example.com/dog.png")?.sha256).toBe(
+      OTHER,
+    );
+  });
+
+  it("rejects an aborted import and preserves the previous pins after reload", async () => {
+    await saveBlobPin(URL, HASH);
+    const put = IDBObjectStore.prototype.put;
+    const abort = vi
+      .spyOn(IDBObjectStore.prototype, "put")
+      .mockImplementationOnce(function (this: IDBObjectStore, value) {
+        const req = put.call(this, value);
+        req.onsuccess = () => this.transaction.abort();
+        return req;
+      });
+    try {
+      await expect(
+        saveBlobPins([
+          { urlHash: URL_HASH, sha256: OTHER },
+          { urlHash: OTHER, sha256: HASH },
+        ]),
+      ).rejects.toThrow();
+    } finally {
+      abort.mockRestore();
+    }
+    const original = [{ urlHash: URL_HASH, sha256: HASH }];
+    expect(listBlobPins()).toEqual(original);
+    vi.resetModules();
+    const reloaded = await import("../src/services/BlobPins");
+    await reloaded.loadBlobPins();
+    expect(reloaded.listBlobPins()).toEqual(original);
   });
 
   it("skips invalid rows, ignores blank lines and lets the last row win", () => {

@@ -40,7 +40,7 @@ const HEX64 = /^[0-9a-f]{64}$/i;
 
 /** URL hash → pin */
 const pins = new Map<string, BlobPin>();
-let database: Promise<IDBDatabase | undefined> | undefined;
+let database: Promise<IDBDatabase> | undefined;
 
 /**
  * The canonical form of a URL: parsed and re-serialized (lowercase host,
@@ -94,9 +94,11 @@ function migrateFromV1(db: IDBDatabase, tx: IDBTransaction): void {
   };
 }
 
-function openDatabase(): Promise<IDBDatabase | undefined> {
-  database ??= new Promise((resolve) => {
-    if (typeof indexedDB === "undefined") return resolve(undefined);
+function openDatabase(): Promise<IDBDatabase> {
+  database ??= new Promise<IDBDatabase>((resolve, reject) => {
+    if (typeof indexedDB === "undefined")
+      throw new Error("IndexedDB is unavailable; pins cannot be stored");
+    let blocked = false;
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = (event) => {
       const db = req.result;
@@ -106,33 +108,54 @@ function openDatabase(): Promise<IDBDatabase | undefined> {
         migrateFromV1(db, req.transaction!);
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => {
-      console.warn("Blob pins are unavailable: IndexedDB failed", req.error);
-      resolve(undefined);
+    req.onsuccess = () => {
+      const db = req.result;
+      if (blocked) {
+        db.close();
+        return;
+      }
+      db.onclose = () => {
+        database = undefined;
+      };
+      db.onversionchange = () => {
+        db.close();
+        database = undefined;
+      };
+      resolve(db);
     };
-    req.onblocked = () => resolve(undefined);
+    req.onerror = () => reject(req.error);
+    req.onblocked = () => {
+      blocked = true;
+      reject(new Error("Close other Backyard Explorer tabs, then try again"));
+    };
+  }).catch((error) => {
+    database = undefined;
+    throw error;
   });
   return database;
 }
 
-async function write(
-  run: (store: IDBObjectStore) => IDBRequest,
-): Promise<void> {
+async function write(run: (store: IDBObjectStore) => void): Promise<void> {
   const db = await openDatabase();
-  if (!db) return;
-  try {
-    await request(run(db.transaction(STORE, "readwrite").objectStore(STORE)));
-  } catch (error) {
-    console.warn("Failed to save blob pins", error);
-  }
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE, "readwrite");
+    tx.oncomplete = () => resolve();
+    tx.onabort = () =>
+      reject(tx.error ?? new Error("Pin storage transaction was aborted"));
+    try {
+      run(tx.objectStore(STORE));
+    } catch (error) {
+      // A synchronous put failure must also roll back rows already queued.
+      tx.abort();
+      reject(error);
+    }
+  });
 }
 
 /** Load every pin into memory. Call once before media URLs are rewritten. */
 export async function loadBlobPins(): Promise<void> {
-  const db = await openDatabase();
-  if (!db) return;
   try {
+    const db = await openDatabase();
     const all = await request<BlobPin[]>(
       db.transaction(STORE).objectStore(STORE).getAll(),
     );
@@ -152,8 +175,8 @@ export function getBlobPin(url: string): BlobPin | undefined {
 }
 
 /**
- * Trust a URL at a hash, replacing any earlier pin for it. Memory updates
- * immediately; IndexedDB follows. Returns undefined for an invalid URL or hash.
+ * Trust a URL at a hash, replacing any earlier pin for it once committed.
+ * Returns undefined for an invalid URL or hash.
  */
 export async function saveBlobPin(
   url: string,
@@ -162,21 +185,21 @@ export async function saveBlobPin(
   const urlHash = hashPinUrl(url);
   const pin = urlHash && toPin(urlHash, hash);
   if (!pin) return undefined;
-  pins.set(pin.urlHash, pin);
   await write((store) => store.put(pin));
+  pins.set(pin.urlHash, pin);
   return pin;
 }
 
 export async function removeBlobPin(url: string): Promise<void> {
   const urlHash = hashPinUrl(url);
   if (!urlHash) return;
-  pins.delete(urlHash);
   await write((store) => store.delete(urlHash));
+  pins.delete(urlHash);
 }
 
 export async function clearBlobPins(): Promise<void> {
-  pins.clear();
   await write((store) => store.clear());
+  pins.clear();
 }
 
 /** Every pin, in no particular order */
@@ -186,21 +209,11 @@ export function listBlobPins(): BlobPin[] {
 
 /** Trust many pins at once, e.g. from an import, in one IndexedDB transaction */
 export async function saveBlobPins(list: BlobPin[]): Promise<void> {
-  for (const pin of list) pins.set(pin.urlHash, pin);
-  const db = await openDatabase();
-  if (!db || list.length === 0) return;
-  try {
-    const tx = db.transaction(STORE, "readwrite");
-    const store = tx.objectStore(STORE);
+  if (!list.length) return;
+  await write((store) => {
     for (const pin of list) store.put(pin);
-    await new Promise<void>((resolve, reject) => {
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error);
-    });
-  } catch (error) {
-    console.warn("Failed to save blob pins", error);
-  }
+  });
+  for (const pin of list) pins.set(pin.urlHash, pin);
 }
 
 const CSV_HEADER = BLOB_PIN_COLUMNS.join(",");
