@@ -3,7 +3,6 @@ import { getConfig } from "./ConfigService";
 
 const PREFIX = "image-cors-proxy:";
 const WEEK = 7 * 24 * 60 * 60 * 1000;
-const firstImage = new Map<string, string>();
 const [revision, setRevision] = createSignal(0);
 
 /** The placeholder must be in the path or query of a fixed HTTP(S) endpoint. */
@@ -24,7 +23,7 @@ export function validProxyTemplate(template: string): boolean {
   }
 }
 
-export function learnedImageOrigins(): string[] {
+export function learnedMediaOrigins(): string[] {
   revision();
   try {
     return Object.keys(localStorage)
@@ -36,8 +35,7 @@ export function learnedImageOrigins(): string[] {
   }
 }
 
-export function forgetImageOrigin(origin: string): void {
-  firstImage.delete(origin);
+export function forgetMediaOrigin(origin: string): void {
   localStorage.removeItem(PREFIX + origin);
   setRevision((n) => n + 1);
 }
@@ -60,8 +58,8 @@ function usableProxyResponse(response: Response): boolean {
   );
 }
 
-/** Read image bytes; the proxy URL never becomes the identity used for pins. */
-export async function fetchImageBytes(
+/** Read media bytes; the proxy URL never becomes the identity used for pins. */
+export async function fetchMediaBytes(
   source: string,
   signal?: AbortSignal | null,
   request: MediaFetch = fetch,
@@ -92,7 +90,7 @@ export async function fetchImageBytes(
       if (!(error instanceof TypeError) || signal?.aborted) throw error;
     }
     const response = await request(source, init);
-    if (response.ok) forgetImageOrigin(url.origin);
+    if (response.ok) forgetMediaOrigin(url.origin);
     return response;
   }
 
@@ -106,25 +104,14 @@ export async function fetchImageBytes(
       await response.body?.cancel();
       throw error; // Keep the existing Blossom recovery path available.
     }
-    const first = firstImage.get(url.origin);
-    if (learned || (first && first !== url.href)) {
-      try {
-        localStorage.setItem(PREFIX + url.origin, String(Date.now()));
-        setRevision((n) => n + 1);
-      } catch {
-        // Storage being unavailable must not prevent reading the image.
-      }
-      firstImage.delete(url.origin);
-    } else {
-      if (firstImage.size >= 256)
-        firstImage.delete(firstImage.keys().next().value!);
-      firstImage.set(url.origin, url.href);
+    try {
+      localStorage.setItem(PREFIX + url.origin, String(Date.now()));
+      setRevision((n) => n + 1);
+    } catch {
+      // Storage being unavailable must not prevent reading the media.
     }
     return response;
   }
-  if (direct.ok) {
-    firstImage.delete(url.origin);
-    if (learned) forgetImageOrigin(url.origin);
-  }
+  if (direct.ok && learned) forgetMediaOrigin(url.origin);
   return direct;
 }

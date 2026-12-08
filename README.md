@@ -6,15 +6,15 @@ $ npm install # or pnpm install or yarn install
 
 ### Learn more on the [Solid Website](https://solidjs.com) and come chat with us on our [Discord](https://discord.com/invite/solidjs)
 
-### Optional: local CORS proxy for images
+### Optional: local CORS proxy for media
 
-With [Deno](https://deno.com/) installed, run this command from the project directory in a separate terminal to start [CORS Anywhere](https://github.com/Rob--W/cors-anywhere):
+After `pnpm install`, run this command from the project directory in a separate terminal to start [CORS Anywhere](https://github.com/Rob--W/cors-anywhere) with Node.js:
 
 ```sh
 pnpm cors
 ```
 
-In **Settings → Media → CORS proxy template**, enter `http://127.0.0.1:42837/?url={url}`. The proxy accepts HTTP and HTTPS origins on `127.0.0.1` at any port. It also accepts `http://localhost:5173` by default; to replace that additional origin, run e.g. `CORS_ORIGIN=http://localhost:4173 pnpm cors`.
+In **Settings → Media → CORS proxy template**, enter `http://127.0.0.1:42837/?url={url}`. The proxy listens only on `127.0.0.1` and accepts requests from any origin.
 
 ## Available Scripts
 

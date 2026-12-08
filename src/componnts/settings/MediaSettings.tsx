@@ -10,10 +10,10 @@ import {
 import type { SettingsDraft } from "./SettingsDraft";
 import { Field, SettingsGroup, ToggleField } from "./SettingsFields";
 import {
-  forgetImageOrigin,
-  learnedImageOrigins,
+  forgetMediaOrigin,
+  learnedMediaOrigins,
   validProxyTemplate,
-} from "../../services/ImageCorsProxy";
+} from "../../services/MediaCorsProxy";
 import { ServerInput } from "./ServerInputs";
 import { getDetectedBlossomProxy } from "../../services/ConfigService";
 
@@ -91,13 +91,13 @@ export default function MediaSettings(props: {
       </SettingsGroup>
 
       <SettingsGroup
-        title="Image CORS proxy"
-        description="When the browser cannot read image bytes for caching or pinning, retry through this proxy. The proxy receives the image URL."
+        title="Media CORS proxy"
+        description="When the browser cannot read media for caching or pinning, retry through this proxy. The proxy receives the media URL."
       >
         <Field
           label="CORS proxy template"
           optional
-          hint={"Use {url} for the encoded image URL. Leave blank to disable."}
+          hint={"Use {url} for the encoded media URL. Leave blank to disable."}
         >
           <input
             class="input w-full"
@@ -119,12 +119,12 @@ export default function MediaSettings(props: {
             query.
           </p>
         </Show>
-        <Show when={learnedImageOrigins().length}>
+        <Show when={learnedMediaOrigins().length}>
           <p class="text-sm">
-            These origins needed the proxy for two different images. Direct
+            Media from these origins is fetched through the proxy first. Direct
             access is checked again after a week.
           </p>
-          <For each={learnedImageOrigins()}>
+          <For each={learnedMediaOrigins()}>
             {(origin) => (
               <div class="flex items-center justify-between gap-2">
                 <span class="break-all">{origin}</span>
@@ -132,7 +132,7 @@ export default function MediaSettings(props: {
                   type="button"
                   class="btn btn-sm"
                   aria-label={`Forget ${origin}`}
-                  onClick={() => forgetImageOrigin(origin)}
+                  onClick={() => forgetMediaOrigin(origin)}
                 >
                   Forget
                 </button>
