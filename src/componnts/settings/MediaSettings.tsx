@@ -1,4 +1,4 @@
-import { createSignal, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import type { SetStoreFunction } from "solid-js/store";
 import {
   blobPinsToCsv,
@@ -8,7 +8,12 @@ import {
   saveBlobPins,
 } from "../../services/BlobPins";
 import type { SettingsDraft } from "./SettingsDraft";
-import { SettingsGroup, ToggleField } from "./SettingsFields";
+import { Field, SettingsGroup, ToggleField } from "./SettingsFields";
+import {
+  forgetImageOrigin,
+  learnedImageOrigins,
+  validProxyTemplate,
+} from "../../services/ImageCorsProxy";
 import { ServerInput } from "./ServerInputs";
 import { getDetectedBlossomProxy } from "../../services/ConfigService";
 
@@ -18,6 +23,7 @@ export default function MediaSettings(props: {
 }) {
   const [pinCount, setPinCount] = createSignal(listBlobPins().length);
   const [pinMessage, setPinMessage] = createSignal<string>();
+  const [invalidTemplate, setInvalidTemplate] = createSignal(false);
 
   const exportPins = () => {
     const blob = new Blob([blobPinsToCsv(listBlobPins())], {
@@ -84,6 +90,57 @@ export default function MediaSettings(props: {
         />
       </SettingsGroup>
 
+      <SettingsGroup
+        title="Image CORS proxy"
+        description="When the browser cannot read image bytes for caching or pinning, retry through this proxy. The proxy receives the image URL."
+      >
+        <Field
+          label="CORS proxy template"
+          optional
+          hint={"Use {url} for the encoded image URL. Leave blank to disable."}
+        >
+          <input
+            class="input w-full"
+            type="text"
+            value={props.draft.corsProxyTemplate}
+            placeholder="https://proxy.example/fetch?url={url}"
+            aria-invalid={invalidTemplate()}
+            onInput={(e) => {
+              const value = e.currentTarget.value.trim();
+              const invalid = !!value && !validProxyTemplate(value);
+              setInvalidTemplate(invalid);
+              if (!invalid) props.setDraft("corsProxyTemplate", value);
+            }}
+          />
+        </Field>
+        <Show when={invalidTemplate()}>
+          <p class="text-sm text-error" role="alert">
+            Not saved. Enter an HTTP(S) URL with one {"{url}"} in its path or
+            query.
+          </p>
+        </Show>
+        <Show when={learnedImageOrigins().length}>
+          <p class="text-sm">
+            These origins needed the proxy for two different images. Direct
+            access is checked again after a week.
+          </p>
+          <For each={learnedImageOrigins()}>
+            {(origin) => (
+              <div class="flex items-center justify-between gap-2">
+                <span class="break-all">{origin}</span>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  aria-label={`Forget ${origin}`}
+                  onClick={() => forgetImageOrigin(origin)}
+                >
+                  Forget
+                </button>
+              </div>
+            )}
+          </For>
+        </Show>
+      </SettingsGroup>
       <SettingsGroup
         title="Media pins"
         description="Media URLs are pinned to the hash of the file they served, so a changed file is noticed instead of shown."

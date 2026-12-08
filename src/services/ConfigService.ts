@@ -42,6 +42,7 @@ export type Config = Partial<NostrDBConfig> & {
   /** Relays the event loader asks once the local relays and relay hints come up empty */
   lookupRelays?: string[];
   blossomProxy?: string;
+  corsProxyTemplate?: string;
   /** Pin and cache media without a hash the first time it loads (default on) */
   autoPinMedia?: boolean;
   /**

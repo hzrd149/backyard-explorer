@@ -7,6 +7,7 @@ import {
   saveBlobPin,
 } from "./BlobPins";
 import { isAutoTrustEnabled } from "./ConfigService";
+import { fetchImageBytes } from "./ImageCorsProxy";
 
 /**
  * Recovers media the local Blossom proxy could not find, and pins media that
@@ -115,6 +116,7 @@ const failureReasons = new WeakMap<
  * and pin (like accepting an unknown SSH host key)
  */
 export interface PinOffer {
+  image?: boolean;
   /** The URL the event referenced */
   url: string;
   proxyBase: string;
@@ -232,13 +234,15 @@ function acceptedHashes(entry: ProxiedSource): string[] {
  * If the browser can't read the original (usually CORS), ask the cache to
  * mirror it instead; the cache verifies the hash itself.
  */
-async function recover(entry: ProxiedSource): Promise<string> {
+async function recover(entry: ProxiedSource, image: boolean): Promise<string> {
   const host = hostOf(entry.source);
   let res: Response;
   try {
-    res = await fetch(entry.source, { credentials: "omit" });
+    res = image
+      ? await fetchImageBytes(entry.source)
+      : await fetch(entry.source, { credentials: "omit" });
   } catch {
-    return mirrorThroughCache(entry);
+    return mirrorThroughCache(entry, image);
   }
   if (!res.ok) {
     throw new Error(
@@ -256,6 +260,7 @@ async function recover(entry: ProxiedSource): Promise<string> {
   if (!accepted.includes(actual)) {
     keepUnverified(entry.source, blob);
     const offer: PinOffer = {
+      image,
       url: entry.source,
       proxyBase: entry.proxyBase,
       expected: accepted,
@@ -279,7 +284,10 @@ async function recover(entry: ProxiedSource): Promise<string> {
   return URL.createObjectURL(blob);
 }
 
-async function mirrorThroughCache(entry: ProxiedSource): Promise<string> {
+async function mirrorThroughCache(
+  entry: ProxiedSource,
+  image: boolean,
+): Promise<string> {
   const host = hostOf(entry.source);
   const sha256 = getBlobPin(entry.source)?.sha256 ?? entry.sha256;
   let res: Response;
@@ -304,6 +312,7 @@ async function mirrorThroughCache(entry: ProxiedSource): Promise<string> {
       res.status === 409
         ? {
             url: entry.source,
+            image,
             proxyBase: entry.proxyBase,
             expected: acceptedHashes(entry),
             changed: !!getBlobPin(entry.source),
@@ -327,10 +336,10 @@ async function mirrorThroughCache(entry: ProxiedSource): Promise<string> {
   return new URL(`/${sha256}${ext}`, entry.proxyBase).toString();
 }
 
-function recoverOnce(entry: ProxiedSource): Promise<string> {
+function recoverOnce(entry: ProxiedSource, image: boolean): Promise<string> {
   let pending = recovered.get(entry.source);
   if (!pending) {
-    pending = recover(entry);
+    pending = recover(entry, image);
     // Forget failures so a later render can try again
     pending.catch(() => {
       if (recovered.get(entry.source) === pending) {
@@ -366,7 +375,7 @@ function onMediaError(event: Event): void {
   event.stopImmediatePropagation();
   const fragment = src.slice(stripFragment(src).length);
 
-  recoverOnce(entry).then(
+  recoverOnce(entry, el instanceof HTMLImageElement).then(
     (url) => {
       // The component moved on to another source in the meantime
       if (el.getAttribute("src") !== src) return;
@@ -488,10 +497,13 @@ const MAX_BROWSER_HASH_BYTES = 64 * 1024 * 1024;
 async function fetchAndHash(
   url: string,
   proxyBase: string,
+  image: boolean,
 ): Promise<FetchedBlob> {
   let res: Response | undefined;
   try {
-    res = await fetch(url, { credentials: "omit" });
+    res = image
+      ? await fetchImageBytes(url)
+      : await fetch(url, { credentials: "omit" });
   } catch {
     res = undefined;
   }
@@ -571,7 +583,7 @@ async function pinOffer(offer: PinOffer): Promise<string> {
           type: kept.type || undefined,
           blob: kept,
         }
-      : await fetchAndHash(offer.url, offer.proxyBase);
+      : await fetchAndHash(offer.url, offer.proxyBase, !!offer.image);
   if (looksLikeErrorPage(fetched.type)) {
     throw new Error(`${hostOf(offer.url)} served a web page, not the file`);
   }
@@ -634,9 +646,13 @@ function runPinQueue(): void {
   }
 }
 
-async function autoPin(url: string, proxyBase: string): Promise<void> {
+async function autoPin(
+  url: string,
+  proxyBase: string,
+  image: boolean,
+): Promise<void> {
   try {
-    const fetched = await fetchAndHash(url, proxyBase);
+    const fetched = await fetchAndHash(url, proxyBase, image);
     if (looksLikeErrorPage(fetched.type)) return;
     if (fetched.blob) {
       await uploadToCache(proxyBase, fetched.sha256, fetched.blob);
@@ -666,7 +682,7 @@ function onMediaLoaded(event: Event): void {
   if (!proxyBase || getBlobPin(key)) return;
   pinAttempted.add(key);
   setPinning(key, true);
-  pinQueue.push(() => autoPin(key, proxyBase));
+  pinQueue.push(() => autoPin(key, proxyBase, el instanceof HTMLImageElement));
   runPinQueue();
 }
 

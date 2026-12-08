@@ -49,6 +49,7 @@ export interface SettingsDraft {
   /** Empty while the default lookup relays are used */
   lookupRelays: string[];
   blossomProxy: string;
+  corsProxyTemplate: string;
   autoPinMedia: boolean;
   autoTrustMedia: boolean;
   /** Every provider in lookup order, enabled ones first as configured */
@@ -80,6 +81,7 @@ export function draftFromConfig(
       ? []
       : [...(config.lookupRelays ?? [])],
     blossomProxy: config.blossomProxy || "",
+    corsProxyTemplate: config.corsProxyTemplate || "",
     autoPinMedia: config.autoPinMedia !== false,
     autoTrustMedia: config.autoTrustMedia !== false,
     providers: [
@@ -129,6 +131,7 @@ export function configFromDraft(draft: SettingsDraft): Config {
       : undefined,
     lookupProviders: enabledProviders,
     blossomProxy: draft.blossomProxy.trim() || undefined,
+    corsProxyTemplate: draft.corsProxyTemplate.trim() || undefined,
     autoPinMedia: draft.autoPinMedia,
     autoTrustMedia: draft.autoTrustMedia,
   };

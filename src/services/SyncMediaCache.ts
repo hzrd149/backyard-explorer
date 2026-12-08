@@ -16,6 +16,7 @@ import {
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { getBlobPin, normalizePinUrl, saveBlobPin } from "./BlobPins";
+import { fetchImageBytes } from "./ImageCorsProxy";
 
 /**
  * Mirrors the media synced events reference into the local Blossom cache,
@@ -224,10 +225,14 @@ function isMediaUrl(url: string): boolean {
  * with a media file extension
  */
 export function extractMediaUrls(event: NostrEvent): string[] {
-  const urls = new Set<string>();
-  const add = (value: string | undefined) => {
+  return [...mediaUrlsWithImageHints(event).keys()];
+}
+
+function mediaUrlsWithImageHints(event: NostrEvent) {
+  const urls = new Map<string, boolean>();
+  const add = (value: string | undefined, image = false) => {
     const url = value && normalizePinUrl(value);
-    if (url) urls.add(url);
+    if (url) urls.set(url, image || !!urls.get(url) || isImageURL(url));
   };
   const addLinks = (value: string) => {
     for (const match of value.matchAll(Tokens.link)) {
@@ -235,25 +240,22 @@ export function extractMediaUrls(event: NostrEvent): string[] {
     }
   };
   const addMetadata = (metadata: FileMetadataFields) => {
-    for (const url of [
-      metadata.url,
-      ...(metadata.fallback ?? []),
-      metadata.thumbnail,
-      metadata.image,
-    ]) {
-      add(url);
-    }
+    const image = metadata.type?.startsWith("image/") ?? event.kind === 20;
+    add(metadata.url, image);
+    for (const url of metadata.fallback ?? []) add(url, image);
+    add(metadata.thumbnail, true);
+    add(metadata.image, true);
   };
 
   addLinks(event.content);
   for (const tag of event.tags) {
     for (const value of tag.slice(1)) addLinks(value);
-    if (tag[0] === "thumb" || tag[0] === "image") add(tag[1]);
+    if (tag[0] === "thumb" || tag[0] === "image") add(tag[1], true);
   }
   getMediaAttachments(event).forEach(addMetadata);
   const fileMetadata = getFileMetadata(event);
   if (fileMetadata) addMetadata(fileMetadata);
-  return [...urls];
+  return urls;
 }
 
 /** Content types that mean a server answered a media URL with an error or landing page */
@@ -270,7 +272,8 @@ function isErrorPage(response: Response): boolean {
 class UnreadableError extends Error {}
 
 type CacheJob =
-  { type: "blob"; reference: MutableReference } | { type: "url"; url: string };
+  | { type: "blob"; reference: MutableReference }
+  | { type: "url"; url: string; image: boolean };
 
 export interface MediaCacheOptions {
   fetch?: Fetch;
@@ -317,7 +320,8 @@ export class SyncMediaCache {
     for (const reference of extractBlossomReferences(event)) {
       if (reference.urls.length === 0) this.enqueueReference(reference);
     }
-    for (const url of extractMediaUrls(event)) this.enqueueUrl(url);
+    for (const [url, image] of mediaUrlsWithImageHints(event))
+      this.enqueueUrl(url, image);
   }
 
   /** Caches a blob by hash, sending server and author hints */
@@ -345,11 +349,11 @@ export class SyncMediaCache {
   }
 
   /** Pins a media URL on first use, then caches the pinned blob from that URL */
-  enqueueUrl(value: string): void {
+  enqueueUrl(value: string, image = isImageURL(value)): void {
     const url = normalizePinUrl(value);
     if (!url || this.#seenUrls.has(url)) return;
     this.#seenUrls.add(url);
-    this.#queued.set(`url:${url}`, { type: "url", url });
+    this.#queued.set(`url:${url}`, { type: "url", url, image });
     this.#pump();
   }
 
@@ -385,7 +389,7 @@ export class SyncMediaCache {
       const work =
         job.type === "blob"
           ? this.#cacheBlob(job.reference)
-          : this.#cacheUrl(job.url);
+          : this.#cacheUrl(job.url, job.image);
       void work.finally(() => {
         this.#active--;
         this.#inFlight.delete(key);
@@ -418,7 +422,7 @@ export class SyncMediaCache {
     }
   }
 
-  async #cacheUrl(url: string): Promise<void> {
+  async #cacheUrl(url: string, image: boolean): Promise<void> {
     let hash = this.#pins.get(url);
     try {
       if (!hash) {
@@ -429,7 +433,7 @@ export class SyncMediaCache {
           hash = declared;
         } else {
           try {
-            hash = await this.#download(url);
+            hash = await this.#download(url, image);
             await this.#pins.set(url, hash);
             this.#pinned++;
           } catch (error) {
@@ -454,14 +458,13 @@ export class SyncMediaCache {
   }
 
   /** Downloads a URL and returns the SHA-256 of its exact bytes, streaming */
-  async #download(url: string): Promise<string> {
+  async #download(url: string, image: boolean): Promise<string> {
     let response: Response;
     try {
-      response = await this.#fetch(url, {
-        redirect: "follow",
-        credentials: "omit",
-        signal: AbortSignal.timeout(this.#downloadTimeoutMs),
-      });
+      const signal = AbortSignal.timeout(this.#downloadTimeoutMs);
+      response = image
+        ? await fetchImageBytes(url, signal, this.#fetch)
+        : await this.#fetch(url, { credentials: "omit", signal });
     } catch (error) {
       // fetch rejects with a TypeError for CORS and network failures alike
       if (error instanceof TypeError) throw new UnreadableError(error.message);
