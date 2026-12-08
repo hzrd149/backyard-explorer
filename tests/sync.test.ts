@@ -7,11 +7,13 @@ import { defaultSyncConfig } from "../src/services/SyncConfig";
 import {
   advanceCursor,
   authorRelays,
+  CLAIMED,
   incompleteBoundary,
   orderAuthors,
   planInventory,
   runLoader,
   shouldPublishEvent,
+  syncAuthors,
 } from "../src/services/SyncEngine";
 
 const event = (overrides = {}) => ({
@@ -280,5 +282,34 @@ describe("planInventory", () => {
     const inventory = planInventory([[a]]);
     expect(inventory.everywhere).toEqual([a]);
     expect(inventory.missing(["ws://one"], a.id)).toEqual([]);
+  });
+});
+
+describe("syncAuthors claims", () => {
+  it("skips authors another job holds and keeps their cursors", async () => {
+    const a = "a".repeat(64);
+    const b = "b".repeat(64);
+    const config = {
+      ...defaultSyncConfig(),
+      sources: [
+        { type: "pubkey" as const, pubkey: a },
+        { type: "pubkey" as const, pubkey: b },
+      ],
+      destinations: ["ws://localhost:4869/"],
+    };
+    const state = { version: 1 as const, cursors: { [a]: 50 }, lastSynced: {} };
+    const released: string[] = [];
+    const results = await syncAuthors(config, state, [], {
+      claim: () => false,
+      release: (pubkey) => released.push(pubkey),
+    });
+
+    expect(results.map((r) => [r.pubkey, r.status, r.errors[0]])).toEqual([
+      [a, "skipped", CLAIMED],
+      [b, "skipped", CLAIMED],
+    ]);
+    expect(results[0].cursor).toBe(50);
+    expect(released).toEqual([]);
+    expect(state.lastSynced).toEqual({});
   });
 });

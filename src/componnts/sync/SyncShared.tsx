@@ -1,6 +1,15 @@
-import { Show } from "solid-js";
-import type { AuthorSyncStatus } from "../../services/SyncTypes";
-import type { RunOutcome } from "../../services/SyncController";
+import { createSignal, onCleanup, Show } from "solid-js";
+import UserAvatar from "../UserAvatar";
+import UserName from "../UserName";
+import type { AuthorSyncStatus, SourceConfig } from "../../services/SyncTypes";
+import { type RunOutcome, syncStore } from "../../services/SyncController";
+import {
+  describeListPointer,
+  followsAuthor,
+  parseListPointer,
+  shorten,
+  sourceKey,
+} from "../../services/SyncPointers";
 
 export function Icon(props: { path: string; class?: string }) {
   return (
@@ -98,3 +107,117 @@ export function CursorAge(props: { cursor: number | null | undefined }) {
     </Show>
   );
 }
+
+/** A clock that ticks every few seconds, for relative times */
+export function createNow(interval = 5_000) {
+  const [now, setNow] = createSignal(Date.now());
+  const timer = setInterval(() => setNow(Date.now()), interval);
+  onCleanup(() => clearInterval(timer));
+  return now;
+}
+
+export type SourceKind = "people" | "follows" | "lists";
+
+export function kindOf(source: SourceConfig): SourceKind {
+  if (source.type === "pubkey") return "people";
+  return followsAuthor(source) ? "follows" : "lists";
+}
+
+/** The source with this key, if it is still tracked */
+export function findSourceByKey(key: string | undefined) {
+  return key
+    ? syncStore.config.sources.find((source) => sourceKey(source) === key)
+    : undefined;
+}
+
+/** The pubkeys a source syncs: the key itself, or the list's last known members */
+export function sourcePubkeys(source: SourceConfig): string[] {
+  if (source.type === "pubkey") return [source.pubkey];
+  return syncStore.listMembers[sourceKey(source)] ?? [];
+}
+
+/** Who made a list source, when the pointer names them */
+export function listAuthor(source: SourceConfig): string | undefined {
+  if (source.type !== "list") return undefined;
+  const pointer = parseListPointer(source.pointer);
+  return pointer && "pubkey" in pointer ? pointer.pubkey : undefined;
+}
+
+/**
+ * A source's name: its label, else the person's profile name, else the list
+ * author's name and the list. A pubkey only shows when no name is known.
+ */
+export function SourceTitle(props: { source: SourceConfig; class?: string }) {
+  const details = () => {
+    if (props.source.type !== "list") return undefined;
+    const pointer = parseListPointer(props.source.pointer);
+    return pointer ? describeListPointer(pointer) : undefined;
+  };
+  return (
+    <span class={props.class}>
+      <Show
+        when={props.source.label}
+        fallback={
+          <Show
+            when={props.source.type === "pubkey" && props.source}
+            fallback={
+              <Show
+                when={listAuthor(props.source)}
+                fallback={shorten(details()?.identifier ?? "List", 24)}
+              >
+                {(pubkey) => (
+                  <>
+                    <UserName pubkey={pubkey()} clickable={false} /> /{" "}
+                    {kindOf(props.source) === "follows"
+                      ? "Follows"
+                      : shorten(details()?.identifier ?? "List", 24)}
+                  </>
+                )}
+              </Show>
+            }
+          >
+            {(person) => (
+              <UserName pubkey={person().pubkey} clickable={false} />
+            )}
+          </Show>
+        }
+      >
+        {props.source.label}
+      </Show>
+    </span>
+  );
+}
+
+export function SourceAvatar(props: {
+  source: SourceConfig;
+  size?: "sm" | "md" | "lg";
+}) {
+  const pubkey = () =>
+    props.source.type === "pubkey"
+      ? props.source.pubkey
+      : listAuthor(props.source);
+  const box = () =>
+    props.size === "lg"
+      ? "h-16 w-16"
+      : props.size === "md"
+        ? "h-12 w-12"
+        : "h-8 w-8";
+  return (
+    <Show
+      when={pubkey()}
+      fallback={
+        <div
+          class={`flex shrink-0 items-center justify-center rounded-full bg-base-300 ${box()}`}
+        >
+          <Icon path={LIST_ICON} />
+        </div>
+      }
+    >
+      {(key) => <UserAvatar pubkey={key()} size={props.size ?? "sm"} />}
+    </Show>
+  );
+}
+
+export const LIST_ICON = "M4 6h16M4 12h16M4 18h7";
+export const SETTINGS_ICON =
+  "M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065zM15 12a3 3 0 11-6 0 3 3 0 016 0z";

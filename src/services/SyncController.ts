@@ -1,4 +1,5 @@
 import type { SyncRelayStatus } from "applesauce-loaders/loaders";
+import type { NostrEvent } from "applesauce-core/helpers/event";
 import { createStore, produce, reconcile, unwrap } from "solid-js/store";
 import {
   DEFAULT_LOCAL_RELAYS,
@@ -18,7 +19,9 @@ import {
 } from "./SyncConfig";
 import {
   type AuthorPhase,
+  CLAIMED,
   type MediaSink,
+  STOPPED,
   syncAuthors,
   type SyncProgress,
 } from "./SyncEngine";
@@ -27,7 +30,6 @@ import {
   encodeListPointer,
   findSource,
   followsPointer,
-  listPubkeys,
   parseListPointer,
   parseSourceInput,
   sourceKey,
@@ -37,7 +39,6 @@ import {
   defaultListLabels,
   defaultPubkeyLabels,
   defaultSourceLabel,
-  fetchListEvent,
 } from "./SyncSources";
 import type {
   AuthorSyncResult,
@@ -49,10 +50,22 @@ import type {
   SyncTarget,
 } from "./SyncTypes";
 
-const LAST_RUN_STORAGE_KEY = "sync-last-run";
+/** Stored before jobs, when one run's summary was kept; read once to migrate */
+const LEGACY_LAST_RUN_KEY = "sync-last-run";
+const HISTORY_KEY = "sync-history";
+const RESULTS_KEY = "sync-author-results";
+const MEMBERS_KEY = "sync-list-members";
 const LOCK_NAME = "backyard-sync";
 const MAX_LOG_LINES = 500;
-/** Errors kept per author in the stored last-run summary */
+/** Finished jobs kept in the history */
+const MAX_HISTORY = 30;
+/** Finished jobs kept with their full detail (relays, feed, results) this session */
+const MAX_FINISHED_JOBS = 8;
+/** Imported events kept per job for the live feed */
+const FEED_SIZE = 60;
+/** Characters of content kept per feed item */
+const FEED_CONTENT = 240;
+/** Errors kept per author in the stored results */
 const MAX_STORED_ERRORS = 3;
 /** How often counters that change per event are copied into the store */
 const FLUSH_MS = 250;
@@ -60,9 +73,11 @@ const FLUSH_MS = 250;
 export interface LogLine {
   time: number;
   message: string;
+  /** The job that logged it */
+  job?: string;
 }
 
-/** The author a run is syncing right now */
+/** The author a job is syncing right now */
 export interface CurrentAuthor extends SyncTarget {
   phase: AuthorPhase;
   since: number | null;
@@ -74,18 +89,37 @@ export type MediaProgress = MediaCacheStats;
 
 export type RunOutcome = "success" | "partial" | "failed" | "stopped";
 
-export interface SyncRun {
+/** An event a job just copied to the local relays */
+export interface FeedItem {
+  id: string;
+  pubkey: string;
+  kind: number;
+  created_at: number;
+  /** The start of its content */
+  content: string;
+  /** When it was copied, in milliseconds */
+  at: number;
+}
+
+/** What a job syncs: every source, one source, or keys that aren't tracked */
+export type JobScope = "all" | "source" | "once";
+
+export interface SyncJob {
+  id: string;
+  scope: JobScope;
+  /** The source a "source" job syncs */
+  sourceKey?: string;
+  /** Keys a "once" job syncs */
+  pubkeys?: string[];
   startedAt: number;
   finishedAt?: number;
-  /** "all" tracked sources, a "subset" of them, or a one-off key */
-  scope: "all" | "subset" | "once";
   full: boolean;
   running: boolean;
   stopping: boolean;
   phase: "resolving" | "syncing" | "finishing" | "done";
   outcome?: RunOutcome;
   error?: string;
-  /** Authors in the run */
+  /** Authors in the job */
   authors: number;
   /** Authors finished, including skipped ones */
   done: number;
@@ -96,57 +130,130 @@ export interface SyncRun {
   publishFailures: number;
   results: Record<string, AuthorSyncResult>;
   media?: MediaProgress;
+  /** Recently copied events, newest first */
+  feed: FeedItem[];
 }
 
-export interface LastRunSummary {
+/** A finished job, as kept in the history */
+export interface JobSummary {
+  id: string;
+  scope: JobScope;
+  sourceKey?: string;
+  pubkeys?: string[];
   startedAt: number;
   finishedAt: number;
-  scope: SyncRun["scope"];
   full: boolean;
   outcome: RunOutcome;
   error?: string;
+  authors: number;
   imported: number;
   counts: Record<AuthorSyncStatus, number>;
-  /** Tracked authors' latest results, by pubkey */
-  results: Record<string, AuthorSyncResult>;
   media?: MediaProgress;
+}
+
+/** A tracked author's latest result from any job */
+export interface AuthorRecord extends AuthorSyncResult {
+  finishedAt: number;
 }
 
 export interface SyncStore {
   config: SyncAppConfig;
   state: SyncState;
-  run: SyncRun | null;
-  lastRun: LastRunSummary | null;
-  /** List member counts from the latest resolution, by list pointer; null when it couldn't load */
-  listMembers: Record<string, number | null>;
+  /** This session's jobs, newest first: every running one and a few finished */
+  jobs: SyncJob[];
+  /** Finished jobs, newest first, kept across reloads */
+  history: JobSummary[];
+  /** Each tracked author's latest result, by pubkey */
+  authorResults: Record<string, AuthorRecord>;
+  /** List members from the latest resolution, by source key; null when it never loaded */
+  listMembers: Record<string, string[] | null>;
   log: LogLine[];
   /** When the next automatic sync is due */
   nextAutoSync: number | null;
-  /** Set when "Sync now" found another tab already syncing */
+  /** Set when a job couldn't start because another tab is syncing */
   busyElsewhere: boolean;
 }
 
-/** A run's media cache: queues media as events sync, then drains at the end */
+/** A job's media cache: queues media as events sync, then drains at the end */
 interface MediaRunner extends MediaSink {
   drain(): Promise<MediaProgress>;
   progress(): MediaProgress;
 }
 
-/** The local Blossom cache for a run, when one is configured or found */
-async function createMediaRunner(): Promise<MediaRunner | undefined> {
+/** The local Blossom cache for a job, when one is configured or found */
+async function createMediaRunner(
+  log: (message: string) => void,
+): Promise<MediaRunner | undefined> {
   const base = await detectLocalBlossomProxy();
   if (!base) return undefined;
   log(`Caching media in the Blossom cache at ${base}.`);
   return new SyncMediaCache(base, { log, pinUnhashed: isAutoPinEnabled() });
 }
 
-function loadLastRun(): LastRunSummary | null {
+function readJson<T>(key: string): T | null {
   try {
-    const stored = localStorage.getItem(LAST_RUN_STORAGE_KEY);
-    return stored ? (JSON.parse(stored) as LastRunSummary) : null;
+    const stored = localStorage.getItem(key);
+    return stored ? (JSON.parse(stored) as T) : null;
   } catch {
     return null;
   }
+}
+
+function writeJson(key: string, value: unknown): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch (cause) {
+    console.warn(`Couldn't store ${key}`, cause);
+  }
+}
+
+interface LegacyLastRun {
+  startedAt: number;
+  finishedAt: number;
+  scope: string;
+  full: boolean;
+  outcome: RunOutcome;
+  error?: string;
+  imported: number;
+  counts: Record<AuthorSyncStatus, number>;
+  results: Record<string, AuthorSyncResult>;
+  media?: MediaProgress;
+}
+
+/** History and results, migrating the single stored run of older versions */
+function loadHistory(): Pick<SyncStore, "history" | "authorResults"> {
+  const history = readJson<JobSummary[]>(HISTORY_KEY);
+  const authorResults = readJson<Record<string, AuthorRecord>>(RESULTS_KEY);
+  if (history && authorResults) return { history, authorResults };
+
+  const legacy = readJson<LegacyLastRun>(LEGACY_LAST_RUN_KEY);
+  if (!legacy)
+    return { history: history ?? [], authorResults: authorResults ?? {} };
+  return {
+    history: history ?? [
+      {
+        id: `legacy-${legacy.startedAt}`,
+        scope: legacy.scope === "all" ? "all" : "once",
+        startedAt: legacy.startedAt,
+        finishedAt: legacy.finishedAt,
+        full: legacy.full,
+        outcome: legacy.outcome,
+        error: legacy.error,
+        authors: Object.values(legacy.counts).reduce((a, b) => a + b, 0),
+        imported: legacy.imported,
+        counts: legacy.counts,
+        media: legacy.media,
+      },
+    ],
+    authorResults:
+      authorResults ??
+      Object.fromEntries(
+        Object.entries(legacy.results).map(([pubkey, result]) => [
+          pubkey,
+          { ...result, finishedAt: legacy.finishedAt },
+        ]),
+      ),
+  };
 }
 
 /** The sync options plus the app's local relays, which synced events go to */
@@ -159,12 +266,19 @@ function runConfig(config: SyncAppConfig): SyncRunConfig {
   };
 }
 
+/**
+ * The cursors every job reads and writes. Jobs share this one object, so an
+ * author one job finishes resumes from the new cursor in the next. The store
+ * holds a copy for rendering.
+ */
+const liveState: SyncState = loadSyncState();
+
 const [store, setStore] = createStore<SyncStore>({
   config: loadSyncConfig(),
-  state: loadSyncState(),
-  run: null,
-  lastRun: loadLastRun(),
-  listMembers: {},
+  state: structuredClone(liveState),
+  jobs: [],
+  ...loadHistory(),
+  listMembers: readJson<Record<string, string[] | null>>(MEMBERS_KEY) ?? {},
   log: [],
   nextAutoSync: null,
   busyElsewhere: false,
@@ -173,13 +287,16 @@ const [store, setStore] = createStore<SyncStore>({
 /** The reactive sync dashboard state */
 export const syncStore = store;
 
-let abort: AbortController | undefined;
+/** Running jobs' stop switches, by job id */
+const aborts = new Map<string, AbortController>();
+/** Authors being synced right now, and the job syncing each */
+const claims = new Map<string, string>();
 
-function log(message: string): void {
+function log(message: string, job?: string): void {
   setStore(
     "log",
     produce((lines) => {
-      lines.push({ time: Date.now(), message });
+      lines.push({ time: Date.now(), message, ...(job && { job }) });
       if (lines.length > MAX_LOG_LINES)
         lines.splice(0, lines.length - MAX_LOG_LINES);
     }),
@@ -190,9 +307,13 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function saveState(state: SyncState): void {
-  saveSyncState(state);
-  setStore("state", reconcile(structuredClone(state)));
+function saveState(): void {
+  saveSyncState(liveState);
+  setStore("state", reconcile(structuredClone(liveState)));
+}
+
+function updateJob(id: string, update: (job: SyncJob) => void): void {
+  setStore("jobs", (job) => job.id === id, produce(update));
 }
 
 function outcomeOf(
@@ -212,161 +333,328 @@ function outcomeOf(
     : "success";
 }
 
+// ---- One lock across tabs ----
+
+let lock: Promise<boolean> | undefined;
+let releaseLock: (() => void) | undefined;
+
+/**
+ * Takes the cross-tab sync lock, held while any job in this tab runs, so two
+ * tabs never sync at once. Resolves false when another tab holds it.
+ */
+function acquireLock(): Promise<boolean> {
+  if (lock) return lock;
+  const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+  if (!locks) return (lock = Promise.resolve(true));
+  const attempt = new Promise<boolean>((resolve) => {
+    locks
+      .request(LOCK_NAME, { ifAvailable: true }, (held) => {
+        if (!held) return resolve(false);
+        resolve(true);
+        return new Promise<void>((done) => (releaseLock = done));
+      })
+      .catch(() => resolve(false));
+  });
+  lock = attempt;
+  void attempt.then((held) => {
+    if (!held && lock === attempt) lock = undefined;
+  });
+  return attempt;
+}
+
+function releaseLockIfIdle(): void {
+  if (store.jobs.some((job) => job.running)) return;
+  releaseLock?.();
+  releaseLock = undefined;
+  lock = undefined;
+}
+
+// ---- Jobs ----
+
 export interface StartOptions {
   /** Ignore cursors when fetching */
   full?: boolean;
-  /** Sync only these pubkeys; untracked ones get a one-off full sync */
+  /** Sync one tracked source, by its key */
+  sourceKey?: string;
+  /** Sync keys once, without tracking them */
   pubkeys?: string[];
 }
 
-/** Whether a run is in progress in this tab */
+/** Whether any job is running in this tab */
 export function isSyncing(): boolean {
-  return !!store.run?.running;
+  return store.jobs.some((job) => job.running);
 }
+
+/** The running job that syncs everything, or the given source */
+export function runningJob(sourceKey?: string): SyncJob | undefined {
+  return store.jobs.find(
+    (job) =>
+      job.running &&
+      (sourceKey ? job.sourceKey === sourceKey : job.scope === "all"),
+  );
+}
+
+let jobCount = 0;
 
 /**
- * Starts a sync unless one is already running here or in another tab.
- * Resolves when the run ends.
+ * Starts a job alongside any already running. Syncing everything, or a source
+ * that is already syncing, does nothing. Resolves when the job ends.
  */
 export async function startSync(options: StartOptions = {}): Promise<void> {
-  if (isSyncing()) return;
-  setStore("busyElsewhere", false);
-  const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
-  if (!locks) return runSync(options);
-  await locks.request(LOCK_NAME, { ifAvailable: true }, async (lock) => {
-    if (!lock) {
-      setStore("busyElsewhere", true);
-      log("Another tab is already syncing.");
-      return;
-    }
-    await runSync(options);
-  });
-}
+  const scope: JobScope = options.sourceKey
+    ? "source"
+    : options.pubkeys?.length
+      ? "once"
+      : "all";
+  if (scope !== "once" && runningJob(options.sourceKey)) return;
+  if (
+    options.sourceKey &&
+    !store.config.sources.some((s) => sourceKey(s) === options.sourceKey)
+  )
+    return;
 
-/** Asks the running sync to stop; finished authors keep their cursors */
-export function stopSync(): void {
-  if (!store.run?.running || store.run.stopping) return;
-  setStore("run", "stopping", true);
-  log("Stopping…");
-  abort?.abort();
-}
-
-async function runSync(options: StartOptions): Promise<void> {
-  const config = runConfig(structuredClone(unwrap(store.config)));
-  const state = structuredClone(unwrap(store.state));
-  const tracked = new Set(
-    config.sources.flatMap((source) =>
-      source.type === "pubkey" ? [source.pubkey] : [],
-    ),
+  const id = `${Date.now().toString(36)}-${++jobCount}`;
+  setStore(
+    "jobs",
+    produce((jobs) => {
+      jobs.unshift({
+        id,
+        scope,
+        sourceKey: options.sourceKey,
+        pubkeys: options.pubkeys,
+        startedAt: Date.now(),
+        full: !!options.full,
+        running: true,
+        stopping: false,
+        phase: "resolving",
+        authors: 0,
+        done: 0,
+        relays: {},
+        imported: 0,
+        publishFailures: 0,
+        results: {},
+        feed: [],
+      });
+      // Keep a few finished jobs' detail; running ones always stay
+      let finished = 0;
+      for (let i = 0; i < jobs.length; i++) {
+        if (jobs[i].running) continue;
+        if (++finished > MAX_FINISHED_JOBS) jobs.splice(i--, 1);
+      }
+    }),
   );
-  const scope: SyncRun["scope"] = !options.pubkeys?.length
-    ? "all"
-    : options.pubkeys.every((pubkey) => tracked.has(pubkey))
-      ? "subset"
-      : "once";
+  setStore("busyElsewhere", false);
 
-  abort = new AbortController();
+  if (!(await acquireLock())) {
+    setStore("jobs", (jobs) => jobs.filter((job) => job.id !== id));
+    setStore("busyElsewhere", true);
+    log("Another tab is already syncing.");
+    return;
+  }
+  try {
+    await runJob(id, scope, options);
+  } finally {
+    releaseLockIfIdle();
+  }
+}
+
+/** Asks a job, or every job, to stop; finished authors keep their cursors */
+export function stopSync(id?: string): void {
+  for (const job of store.jobs) {
+    if (!job.running || job.stopping || (id && job.id !== id)) continue;
+    updateJob(job.id, (j) => (j.stopping = true));
+    log("Stopping…", job.id);
+    aborts.get(job.id)?.abort();
+  }
+}
+
+/** Who a job is for, for log lines */
+function jobName(scope: JobScope, options: StartOptions): string {
+  if (scope === "all") return "all sources";
+  if (scope === "once")
+    return `${options.pubkeys!.length} ${options.pubkeys!.length === 1 ? "key" : "keys"} once`;
+  const source = store.config.sources.find(
+    (s) => sourceKey(s) === options.sourceKey,
+  );
+  return source?.label ?? "one source";
+}
+
+/** Kinds whose content is text worth previewing, unlike lists or ciphertext */
+const READABLE_KINDS = new Set([
+  1, 7, 20, 21, 22, 1068, 1111, 1222, 9802, 30023,
+]);
+
+function toFeedItem(event: NostrEvent): FeedItem {
+  return {
+    id: event.id,
+    pubkey: event.pubkey,
+    kind: event.kind,
+    created_at: event.created_at,
+    content: READABLE_KINDS.has(event.kind)
+      ? event.content.slice(0, FEED_CONTENT)
+      : "",
+    at: Date.now(),
+  };
+}
+
+async function runJob(
+  id: string,
+  scope: JobScope,
+  options: StartOptions,
+): Promise<void> {
+  const jobLog = (line: string) => log(line, id);
+  const base = runConfig(structuredClone(unwrap(store.config)));
+  const config: SyncRunConfig =
+    scope === "source"
+      ? {
+          ...base,
+          sources: base.sources.filter(
+            (s) => sourceKey(s) === options.sourceKey,
+          ),
+        }
+      : base;
+
+  const abort = new AbortController();
+  aborts.set(id, abort);
   const signal = abort.signal;
-  setStore("run", {
-    startedAt: Date.now(),
-    scope,
-    full: !!options.full,
-    running: true,
-    stopping: false,
-    phase: "resolving",
-    authors: 0,
-    done: 0,
-    relays: {},
-    imported: 0,
-    publishFailures: 0,
-    results: {},
-  });
-  log(
-    `Sync started${options.full ? " (full resync)" : ""}` +
-      (options.pubkeys?.length
-        ? ` for ${options.pubkeys.length} ${options.pubkeys.length === 1 ? "key" : "keys"}`
-        : ""),
+  jobLog(
+    `Syncing ${jobName(scope, options)}${options.full ? " (full resync)" : ""}.`,
   );
 
   // Publications arrive per event, so count them locally and copy them into
   // the store a few times a second
   let imported = 0;
   let publishFailures = 0;
+  let feed: FeedItem[] = [];
+  let resultsDirty = false;
   let media: MediaRunner | undefined;
   const flush = () => {
-    setStore("run", "imported", imported);
-    setStore("run", "publishFailures", publishFailures);
-    if (media) setStore("run", "media", media.progress());
+    const fresh = feed;
+    feed = [];
+    updateJob(id, (job) => {
+      job.imported = imported;
+      job.publishFailures = publishFailures;
+      if (media) job.media = media.progress();
+      if (fresh.length)
+        job.feed = [...fresh.reverse(), ...job.feed].slice(0, FEED_SIZE);
+    });
+    if (resultsDirty) {
+      resultsDirty = false;
+      writeJson(RESULTS_KEY, unwrap(store.authorResults));
+    }
   };
   const timer = setInterval(flush, FLUSH_MS);
 
   const onProgress = (progress: SyncProgress) => {
     switch (progress.type) {
       case "log":
-        return log(progress.message);
-      case "list":
-        return setStore(
-          "listMembers",
-          sourceKey(progress.source),
-          progress.members ?? null,
-        );
+        return jobLog(progress.message);
+      case "list": {
+        const key = sourceKey(progress.source);
+        // A list that failed to load keeps the members it last had
+        if (progress.pubkeys || !store.listMembers[key])
+          setStore("listMembers", key, progress.pubkeys ?? null);
+        return writeJson(MEMBERS_KEY, unwrap(store.listMembers));
+      }
       case "plan":
-        setStore("run", "phase", "syncing");
-        return setStore("run", "authors", progress.authors.length);
+        return updateJob(id, (job) => {
+          job.phase = "syncing";
+          job.authors = progress.authors.length;
+        });
       case "author": {
         const { author, phase, since, existing, relays } = progress;
-        // A new author starts with an empty relay table
-        if (store.run?.current?.pubkey !== author.pubkey)
-          setStore("run", "relays", reconcile({}));
-        return setStore("run", "current", {
-          ...author,
-          phase,
-          since,
-          ...(existing !== undefined && { existing }),
-          ...(relays !== undefined && { relays }),
+        return updateJob(id, (job) => {
+          // A new author starts with an empty relay table
+          if (job.current?.pubkey !== author.pubkey) job.relays = {};
+          job.current = {
+            ...author,
+            phase,
+            since,
+            ...(existing !== undefined && { existing }),
+            ...(relays !== undefined && { relays }),
+          };
         });
       }
       case "relay":
-        return setStore("run", "relays", progress.relay, progress.status);
+        return updateJob(
+          id,
+          (job) => (job.relays[progress.relay] = progress.status),
+        );
       case "published":
-        if (progress.ok) imported++;
-        else publishFailures++;
+        if (!progress.ok) {
+          publishFailures++;
+          return;
+        }
+        imported++;
+        feed.push(toFeedItem(progress.event));
+        if (feed.length > FEED_SIZE) feed.splice(0, feed.length - FEED_SIZE);
         return;
-      case "result":
-        setStore("run", "done", (done) => done + 1);
-        return setStore("run", "results", progress.result.pubkey, {
+      case "result": {
+        const result = {
           ...progress.result,
-          errors: [...progress.result.errors],
+          errors: progress.result.errors.slice(0, MAX_STORED_ERRORS),
+        };
+        updateJob(id, (job) => {
+          job.done++;
+          job.results[result.pubkey] = {
+            ...result,
+            errors: [...progress.result.errors],
+          };
         });
+        // Remember tracked authors that actually ran
+        const ran = !(
+          result.status === "skipped" &&
+          (result.errors[0] === STOPPED || result.errors[0] === CLAIMED)
+        );
+        const tracked =
+          scope !== "once" || result.pubkey in liveState.lastSynced;
+        if (ran && tracked) {
+          setStore("authorResults", result.pubkey, {
+            ...result,
+            finishedAt: Date.now(),
+          });
+          resultsDirty = true;
+        }
+        return;
+      }
     }
   };
 
   let results: AuthorSyncResult[] = [];
   let error: string | undefined;
   try {
-    media = await createMediaRunner().catch((cause) => {
-      log(`Media caching unavailable: ${message(cause)}`);
+    media = await createMediaRunner(jobLog).catch((cause) => {
+      jobLog(`Media caching unavailable: ${message(cause)}`);
       return undefined;
     });
-    if (media) setStore("run", "media", media.progress());
-    results = await syncAuthors(config, state, options.pubkeys ?? [], {
+    if (media) updateJob(id, (job) => (job.media = media!.progress()));
+    results = await syncAuthors(config, liveState, options.pubkeys ?? [], {
       full: options.full,
       signal,
       media,
       onProgress,
       onState: saveState,
+      claim: (pubkey) => {
+        const holder = claims.get(pubkey);
+        if (holder && holder !== id) return false;
+        claims.set(pubkey, id);
+        return true;
+      },
+      release: (pubkey) => {
+        if (claims.get(pubkey) === id) claims.delete(pubkey);
+      },
     });
   } catch (cause) {
     error = message(cause);
-    log(`Sync failed: ${error}`);
+    jobLog(`Sync failed: ${error}`);
   } finally {
     if (media) {
-      setStore("run", "phase", "finishing");
-      log("Waiting for media caching to finish…");
+      updateJob(id, (job) => (job.phase = "finishing"));
+      jobLog("Waiting for media caching to finish…");
       try {
         const stats = await media.drain();
-        setStore("run", "media", stats);
-        log(
+        updateJob(id, (job) => (job.media = stats));
+        jobLog(
           `Media: ${stats.cached} blobs cached, ${stats.pinned} URLs pinned` +
             (stats.failed ? `, ${stats.failed} failed` : "") +
             (stats.unverifiable
@@ -375,23 +663,24 @@ async function runSync(options: StartOptions): Promise<void> {
             ".",
         );
       } catch (cause) {
-        log(`Media caching failed: ${message(cause)}`);
+        jobLog(`Media caching failed: ${message(cause)}`);
       }
     }
     clearInterval(timer);
     flush();
+    aborts.delete(id);
   }
 
   const outcome = outcomeOf(results, signal.aborted, error);
   const finishedAt = Date.now();
-  setStore("run", "current", undefined);
-  setStore("run", {
-    running: false,
-    stopping: false,
-    phase: "done",
-    finishedAt,
-    outcome,
-    error,
+  updateJob(id, (job) => {
+    job.current = undefined;
+    job.running = false;
+    job.stopping = false;
+    job.phase = "done";
+    job.finishedAt = finishedAt;
+    job.outcome = outcome;
+    job.error = error;
   });
   const counts: Record<AuthorSyncStatus, number> = {
     success: 0,
@@ -400,42 +689,46 @@ async function runSync(options: StartOptions): Promise<void> {
     skipped: 0,
   };
   for (const result of results) counts[result.status]++;
-  log(
+  jobLog(
     `Sync ${outcome === "stopped" ? "stopped" : "finished"}: ${imported} events imported; ` +
       `${counts.success} ok, ${counts.partial} partial, ${counts.failed} failed, ${counts.skipped} skipped.`,
   );
 
-  // One-off keys aren't tracked, so only tracked results are remembered
-  const previous = store.lastRun?.results ?? {};
-  const remembered: Record<string, AuthorSyncResult> =
-    scope === "all" ? {} : { ...previous };
-  for (const result of results) {
-    if (scope === "once" && !(result.pubkey in state.cursors)) continue;
-    remembered[result.pubkey] = {
-      ...result,
-      errors: result.errors.slice(0, MAX_STORED_ERRORS),
-    };
+  // A complete sync of everything drops results for authors no longer tracked
+  if (scope === "all" && outcome !== "stopped" && !error) {
+    const current = new Set(results.map((result) => result.pubkey));
+    setStore(
+      "authorResults",
+      reconcile(
+        Object.fromEntries(
+          Object.entries(unwrap(store.authorResults)).filter(([pubkey]) =>
+            current.has(pubkey),
+          ),
+        ),
+      ),
+    );
+    writeJson(RESULTS_KEY, unwrap(store.authorResults));
   }
-  const summary: LastRunSummary = {
-    startedAt: store.run!.startedAt,
-    finishedAt,
+
+  const job = store.jobs.find((j) => j.id === id);
+  const summary: JobSummary = {
+    id,
     scope,
+    ...(options.sourceKey && { sourceKey: options.sourceKey }),
+    ...(options.pubkeys && { pubkeys: options.pubkeys }),
+    startedAt: job?.startedAt ?? finishedAt,
+    finishedAt,
     full: !!options.full,
     outcome,
     error,
+    authors: results.length,
     imported,
     counts,
-    results: remembered,
-    media: store.run?.media,
+    media: job?.media && { ...job.media },
   };
-  setStore("lastRun", summary);
-  try {
-    localStorage.setItem(LAST_RUN_STORAGE_KEY, JSON.stringify(summary));
-  } catch (cause) {
-    log(`Couldn't store the run summary: ${message(cause)}`);
-  }
-  abort = undefined;
-  scheduleAutoSync();
+  setStore("history", (history) => [summary, ...history].slice(0, MAX_HISTORY));
+  writeJson(HISTORY_KEY, unwrap(store.history));
+  if (scope === "all") scheduleAutoSync();
 }
 
 // ---- Sources ----
@@ -597,28 +890,16 @@ export async function relabelSource(
   });
 }
 
-/**
- * Syncs one source now: a key on its own, or a list's current members.
- * Throws when a list can't be loaded.
- */
-export async function syncSource(key: string, full = false): Promise<void> {
-  const source = store.config.sources.find((s) => sourceKey(s) === key);
-  if (!source) return;
-  if (source.type === "pubkey")
-    return startSync({ pubkeys: [source.pubkey], full });
-
-  const pointer = parseListPointer(source.pointer);
-  const event = pointer && (await fetchListEvent(pointer));
-  if (!event) throw new Error("The list couldn't be found on any relay");
-  const pubkeys = listPubkeys(event);
-  setStore("listMembers", key, pubkeys.length);
-  if (pubkeys.length === 0) throw new Error("The list has no members");
-  return startSync({ pubkeys, full });
+/** Syncs one source now, alongside anything else running */
+export function syncSource(key: string, full = false): Promise<void> {
+  return startSync({ sourceKey: key, full });
 }
 
 /** Forgets every cursor, so the next sync loads full histories again */
 export function clearSyncCursors(): void {
-  saveState(emptySyncState());
+  if (isSyncing()) throw new Error("Stop the running syncs first");
+  Object.assign(liveState, emptySyncState());
+  saveState();
   log("Cursors cleared.");
 }
 
@@ -640,12 +921,14 @@ export function scheduleAutoSync(): void {
     setStore("nextAutoSync", null);
     return;
   }
-  const last = Math.max(store.lastRun?.finishedAt ?? 0, lastAutoAttempt);
+  const lastAll = store.history.find((job) => job.scope === "all");
+  const last = Math.max(lastAll?.finishedAt ?? 0, lastAutoAttempt);
   const due = Math.max(Date.now() + 5_000, last + minutes * 60_000);
   setStore("nextAutoSync", due);
   autoTimer = setTimeout(() => {
     autoTimer = undefined;
-    if (isSyncing()) return;
+    // A sync of everything that's still going reschedules when it ends
+    if (runningJob()) return;
     lastAutoAttempt = Date.now();
     void startSync().finally(scheduleAutoSync);
   }, due - Date.now());

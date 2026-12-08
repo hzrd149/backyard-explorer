@@ -4,6 +4,7 @@ import {
   discoverSyncMonitors,
   syncMonitors$,
 } from "../../services/SyncMonitors";
+import { getUser } from "../../services/Nostr";
 import { use$ } from "../../services/Reactive";
 import UserName from "../UserName";
 
@@ -51,6 +52,8 @@ export default function MonitorPickerDialog(props: {
           <For each={keys()}>
             {(key) => {
               const checked = () => props.selected.includes(key);
+              // The key only shows when no profile name stands in for it
+              const profile = use$(() => getUser(key).profile$);
               const frequency = () =>
                 monitors()?.find((m) => m.event.pubkey === key)?.frequency;
               return (
@@ -77,9 +80,11 @@ export default function MonitorPickerDialog(props: {
                         <span class="ml-2 text-xs">Every {seconds()}s</span>
                       )}
                     </Show>
-                    <code class="block break-all text-xs opacity-60">
-                      {key}
-                    </code>
+                    <Show when={!profile()?.displayName}>
+                      <code class="block break-all text-xs opacity-60">
+                        {key}
+                      </code>
+                    </Show>
                   </span>
                 </label>
               );

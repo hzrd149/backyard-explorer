@@ -109,13 +109,13 @@ export async function defaultSourceLabel(
  * Expands sources into the pubkeys to sync. List membership is loaded from
  * relays on every run, so changes are picked up. Explicit pubkey sources take
  * precedence over list members with the same pubkey. `onList` reports each
- * list's member count, or undefined when it couldn't be loaded.
+ * list's members, or undefined when it couldn't be loaded.
  */
 export async function resolveTargets(
   config: SyncAppConfig,
   log: (message: string) => void,
   sources: SourceConfig[] = config.sources,
-  onList?: (source: ListSource, members: number | undefined) => void,
+  onList?: (source: ListSource, pubkeys: string[] | undefined) => void,
 ): Promise<SyncTarget[]> {
   const targets = new Map<string, SyncTarget>();
   const lists = sources.filter(
@@ -149,7 +149,7 @@ export async function resolveTargets(
     }
     const pubkeys = listPubkeys(event);
     log(`List ${name}: ${pubkeys.length} pubkeys.`);
-    onList?.(source, pubkeys.length);
+    onList?.(source, pubkeys);
     for (const pubkey of pubkeys) {
       if (!targets.has(pubkey))
         targets.set(pubkey, { pubkey, label: source.label });

@@ -46,7 +46,12 @@ export type AuthorPhase = "discovering" | "inventory" | "syncing";
 /** Progress reported while a sync runs */
 export type SyncProgress =
   | { type: "log"; message: string }
-  | { type: "list"; source: ListSource; members: number | undefined }
+  | {
+      type: "list";
+      source: ListSource;
+      /** The list's members, or undefined when it couldn't be loaded */
+      pubkeys: string[] | undefined;
+    }
   /** The authors to sync, in the order they will run */
   | { type: "plan"; authors: SyncTarget[] }
   | {
@@ -61,7 +66,8 @@ export type SyncProgress =
       relays?: number;
     }
   | { type: "relay"; pubkey: string; relay: string; status: SyncRelayStatus }
-  | { type: "published"; pubkey: string; ok: boolean }
+  /** An event copied to the local relays, or one that failed to copy */
+  | { type: "published"; pubkey: string; ok: boolean; event: NostrEvent }
   | { type: "result"; result: AuthorSyncResult };
 
 export interface SyncOptions {
@@ -74,6 +80,13 @@ export interface SyncOptions {
   onProgress?: (progress: SyncProgress) => void;
   /** Called with the updated state after each tracked author, to persist it */
   onState?: (state: SyncState) => void;
+  /**
+   * Reserves an author for this run just before it syncs, so runs going at
+   * once never sync the same author together. When it returns false the
+   * author is skipped. Each successful claim is followed by `release`.
+   */
+  claim?: (pubkey: string) => boolean;
+  release?: (pubkey: string) => void;
 }
 
 interface LoadResult {
@@ -82,6 +95,7 @@ interface LoadResult {
 }
 
 export const STOPPED = "Stopped before finishing";
+export const CLAIMED = "Already syncing in another job";
 
 function name(author: SyncTarget): string {
   return author.label
@@ -459,11 +473,11 @@ export async function syncAuthor(
             media?.enqueue(event);
             imported++;
             held.push(event.created_at);
-            report({ type: "published", pubkey, ok: true });
+            report({ type: "published", pubkey, ok: true, event });
           } catch (error) {
             errors.push(`Publish ${event.id}: ${message(error)}`);
             failed.push(event.created_at);
-            report({ type: "published", pubkey, ok: false });
+            report({ type: "published", pubkey, ok: false, event });
           }
         }, config.sync.publishConcurrency),
       ),
@@ -513,7 +527,8 @@ export async function syncAuthor(
  * tracked author's cursor is saved as soon as they finish, so a reload or a
  * stop loses at most the author in progress. Requested pubkeys that no source
  * tracks get a one-off full sync and nothing is stored for them. `state` is
- * updated in place.
+ * updated in place, and cursors are read from it as each author starts, so
+ * runs going at once can share one state object.
  */
 export async function syncAuthors(
   config: SyncRunConfig,
@@ -527,7 +542,7 @@ export async function syncAuthors(
     config,
     log,
     config.sources,
-    (source, members) => report({ type: "list", source, members }),
+    (source, pubkeys) => report({ type: "list", source, pubkeys }),
   );
   const known = new Map(configured.map((target) => [target.pubkey, target]));
   const authors: SyncTarget[] =
@@ -551,30 +566,37 @@ export async function syncAuthors(
   const results: AuthorSyncResult[] = [];
   for (const author of queue) {
     const tracked = known.has(author.pubkey);
-    const cursor = tracked ? (state.cursors[author.pubkey] ?? null) : null;
+    const skip = (reason: string): AuthorSyncResult => ({
+      pubkey: author.pubkey,
+      label: author.label,
+      status: "skipped",
+      imported: 0,
+      cursor: tracked ? (state.cursors[author.pubkey] ?? null) : null,
+      errors: [reason],
+    });
     let result: AuthorSyncResult;
-    if (options.signal?.aborted) {
-      result = {
-        pubkey: author.pubkey,
-        label: author.label,
-        status: "skipped",
-        imported: 0,
-        cursor,
-        errors: [STOPPED],
-      };
-    } else {
-      result = await syncAuthor(
-        config,
-        author,
-        cursor,
-        options.full ? null : cursor,
-        options,
-      );
-      if (tracked && !options.signal?.aborted) {
-        if (result.cursor !== null)
-          state.cursors[author.pubkey] = result.cursor;
-        state.lastSynced[author.pubkey] = unixNow();
-        options.onState?.(state);
+    if (options.signal?.aborted) result = skip(STOPPED);
+    else if (options.claim && !options.claim(author.pubkey))
+      result = skip(CLAIMED);
+    else {
+      try {
+        // Read once claimed: another run may have just moved it
+        const cursor = tracked ? (state.cursors[author.pubkey] ?? null) : null;
+        result = await syncAuthor(
+          config,
+          author,
+          cursor,
+          options.full ? null : cursor,
+          options,
+        );
+        if (tracked && !options.signal?.aborted) {
+          if (result.cursor !== null)
+            state.cursors[author.pubkey] = result.cursor;
+          state.lastSynced[author.pubkey] = unixNow();
+          options.onState?.(state);
+        }
+      } finally {
+        options.release?.(author.pubkey);
       }
     }
     results.push(result);
