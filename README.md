@@ -6,6 +6,16 @@ $ npm install # or pnpm install or yarn install
 
 ### Learn more on the [Solid Website](https://solidjs.com) and come chat with us on our [Discord](https://discord.com/invite/solidjs)
 
+### Optional: local CORS proxy for images
+
+With [Deno](https://deno.com/) installed, run this one-liner in a separate terminal to start [CORS Anywhere](https://github.com/Rob--W/cors-anywhere) for the local dev app:
+
+```sh
+deno eval --no-lock --node-modules-dir=none 'import cors from "npm:cors-anywhere@0.4.4"; cors.createServer({originWhitelist:["http://localhost:5173"],removeHeaders:["cookie","authorization"]}).prependListener("request", req => { req.url = "/" + (new URLSearchParams(req.url.slice(2)).get("url") || "") }).listen(8080,"127.0.0.1")'
+```
+
+In **Settings → Media → CORS proxy template**, enter `http://127.0.0.1:8080/?url={url}`. The command decodes the image URL before passing it to CORS Anywhere. If you open Backyard Explorer at a different origin, replace `http://localhost:5173` in the command with that origin.
+
 ## Available Scripts
 
 In the project directory, you can run:
