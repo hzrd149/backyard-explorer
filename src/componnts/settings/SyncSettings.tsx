@@ -1,11 +1,6 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
-import { MAX_SYNC_MONITORS } from "../../services/SyncConfig";
-import {
-  discoverSyncMonitors,
-  syncMonitors$,
-} from "../../services/SyncMonitors";
-import { use$ } from "../../services/Reactive";
+import { createSignal, For, Show } from "solid-js";
 import UserName from "../UserName";
+import MonitorPickerDialog from "./MonitorPickerDialog";
 import type { SetStoreFunction } from "solid-js/store";
 import type { SettingsDraft } from "./SettingsDraft";
 import { Field, SettingsGroup, ToggleField } from "./SettingsFields";
@@ -32,76 +27,12 @@ const PERFORMANCE: [keyof SyncSettingsDraft, string, string?][] = [
 /** The sync controller, loaded on demand since it brings its own relay pool */
 const controller = () => import("../../services/SyncController");
 
-function MonitorPicker(props: {
-  selected: string[];
-  change: (keys: string[]) => void;
-}) {
-  const status = use$(discoverSyncMonitors);
-  const monitors = use$(() => syncMonitors$);
-  const keys = createMemo(() => [
-    ...new Set([
-      ...props.selected,
-      ...(monitors() ?? []).map((m) => m.event.pubkey),
-    ]),
-  ]);
-  return (
-    <SettingsGroup
-      title="Trusted relay monitors"
-      description="Select up to two NIP-66 monitors. Sync skips a source when all selected monitors report it offline. Unknown relays are still tried. Leave empty to disable."
-    >
-      <For each={keys()}>
-        {(key) => {
-          const checked = () => props.selected.includes(key);
-          const frequency = () =>
-            monitors()?.find((m) => m.event.pubkey === key)?.frequency;
-          return (
-            <label class="flex items-center gap-3">
-              <input
-                type="checkbox"
-                class="checkbox"
-                checked={checked()}
-                disabled={
-                  !checked() && props.selected.length >= MAX_SYNC_MONITORS
-                }
-                onChange={(e) =>
-                  props.change(
-                    e.currentTarget.checked
-                      ? [...props.selected, key]
-                      : props.selected.filter((k) => k !== key),
-                  )
-                }
-              />
-              <span class="min-w-0">
-                <UserName pubkey={key} clickable={false} />
-                <Show when={frequency()}>
-                  {(seconds) => (
-                    <span class="ml-2 text-xs">Every {seconds()}s</span>
-                  )}
-                </Show>
-                <code class="block break-all text-xs opacity-60">{key}</code>
-              </span>
-            </label>
-          );
-        }}
-      </For>
-      <span role="status" class="text-sm opacity-70">
-        {status() === "loading"
-          ? "Looking for monitors…"
-          : status() === "unavailable"
-            ? "Monitor directory unavailable."
-            : !keys().length
-              ? "No monitors found."
-              : ""}
-      </span>
-    </SettingsGroup>
-  );
-}
-
 export default function SyncSettings(props: {
   draft: SettingsDraft;
   setDraft: SetStoreFunction<SettingsDraft>;
 }) {
   const sync = () => props.draft.sync;
+  const [pickingMonitors, setPickingMonitors] = createSignal(false);
   const set = <K extends keyof SyncSettingsDraft>(
     key: K,
     value: SyncSettingsDraft[K],
@@ -171,10 +102,40 @@ export default function SyncSettings(props: {
         </ToggleField>
       </SettingsGroup>
 
-      <MonitorPicker
-        selected={sync().monitorPubkeys}
-        change={(keys) => set("monitorPubkeys", keys)}
-      />
+      <SettingsGroup
+        title="Trusted relay monitors"
+        description="Sync skips a source when all selected monitors report it offline. Unknown relays are still tried."
+      >
+        <div class="flex flex-wrap items-center gap-2">
+          <For
+            each={sync().monitorPubkeys}
+            fallback={
+              <span class="text-sm opacity-70">No monitors selected</span>
+            }
+          >
+            {(key) => (
+              <span class="badge badge-outline" title={key}>
+                <UserName pubkey={key} maxLength={24} clickable={false} />
+              </span>
+            )}
+          </For>
+          <button
+            type="button"
+            class="btn btn-sm"
+            aria-haspopup="dialog"
+            onClick={() => setPickingMonitors(true)}
+          >
+            Choose monitors
+          </button>
+        </div>
+        <Show when={pickingMonitors()}>
+          <MonitorPickerDialog
+            selected={sync().monitorPubkeys}
+            apply={(keys) => set("monitorPubkeys", keys)}
+            close={() => setPickingMonitors(false)}
+          />
+        </Show>
+      </SettingsGroup>
 
       <SettingsGroup title="Event kinds">
         <Field
