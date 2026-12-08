@@ -1,4 +1,11 @@
-import { createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
+import { MAX_SYNC_MONITORS } from "../../services/SyncConfig";
+import {
+  discoverSyncMonitors,
+  syncMonitors$,
+} from "../../services/SyncMonitors";
+import { use$ } from "../../services/Reactive";
+import UserName from "../UserName";
 import type { SetStoreFunction } from "solid-js/store";
 import type { SettingsDraft } from "./SettingsDraft";
 import { Field, SettingsGroup, ToggleField } from "./SettingsFields";
@@ -24,6 +31,71 @@ const PERFORMANCE: [keyof SyncSettingsDraft, string, string?][] = [
 
 /** The sync controller, loaded on demand since it brings its own relay pool */
 const controller = () => import("../../services/SyncController");
+
+function MonitorPicker(props: {
+  selected: string[];
+  change: (keys: string[]) => void;
+}) {
+  const status = use$(discoverSyncMonitors);
+  const monitors = use$(() => syncMonitors$);
+  const keys = createMemo(() => [
+    ...new Set([
+      ...props.selected,
+      ...(monitors() ?? []).map((m) => m.event.pubkey),
+    ]),
+  ]);
+  return (
+    <SettingsGroup
+      title="Trusted relay monitors"
+      description="Select up to two NIP-66 monitors. Sync skips a source when all selected monitors report it offline. Unknown relays are still tried. Leave empty to disable."
+    >
+      <For each={keys()}>
+        {(key) => {
+          const checked = () => props.selected.includes(key);
+          const frequency = () =>
+            monitors()?.find((m) => m.event.pubkey === key)?.frequency;
+          return (
+            <label class="flex items-center gap-3">
+              <input
+                type="checkbox"
+                class="checkbox"
+                checked={checked()}
+                disabled={
+                  !checked() && props.selected.length >= MAX_SYNC_MONITORS
+                }
+                onChange={(e) =>
+                  props.change(
+                    e.currentTarget.checked
+                      ? [...props.selected, key]
+                      : props.selected.filter((k) => k !== key),
+                  )
+                }
+              />
+              <span class="min-w-0">
+                <UserName pubkey={key} clickable={false} />
+                <Show when={frequency()}>
+                  {(seconds) => (
+                    <span class="ml-2 text-xs">Every {seconds()}s</span>
+                  )}
+                </Show>
+                <code class="block break-all text-xs opacity-60">{key}</code>
+              </span>
+            </label>
+          );
+        }}
+      </For>
+      <span role="status" class="text-sm opacity-70">
+        {status() === "loading"
+          ? "Looking for monitors…"
+          : status() === "unavailable"
+            ? "Monitor directory unavailable."
+            : !keys().length
+              ? "No monitors found."
+              : ""}
+      </span>
+    </SettingsGroup>
+  );
+}
 
 export default function SyncSettings(props: {
   draft: SettingsDraft;
@@ -79,7 +151,7 @@ export default function SyncSettings(props: {
 
       <SettingsGroup
         title="Extra relays"
-        description="Always searched for every author, on top of the relays they publish to."
+        description="Searched for every author alongside their outboxes, unless skipped by your relay monitors."
       >
         <ServerListInput
           kind="relay"
@@ -98,6 +170,11 @@ export default function SyncSettings(props: {
           require sign-in are skipped.
         </ToggleField>
       </SettingsGroup>
+
+      <MonitorPicker
+        selected={sync().monitorPubkeys}
+        change={(keys) => set("monitorPubkeys", keys)}
+      />
 
       <SettingsGroup title="Event kinds">
         <Field

@@ -4,6 +4,7 @@ import type { SyncAppConfig } from "../../services/SyncTypes";
 /** The sync options as edited in settings, with numbers and lists as text */
 export interface SyncSettingsDraft {
   extraRelays: string[];
+  monitorPubkeys: string[];
   includeKinds: string;
   excludeKinds: string;
   /** Minutes between automatic syncs, "" for off */
@@ -19,6 +20,7 @@ export interface SyncSettingsDraft {
 export function syncDraftFromConfig(config: SyncAppConfig): SyncSettingsDraft {
   return {
     extraRelays: [...config.extraRelays],
+    monitorPubkeys: [...config.monitorPubkeys],
     includeKinds: config.kinds.include?.join(", ") ?? "",
     excludeKinds: config.kinds.exclude.join(", "),
     autoSyncMinutes: String(config.autoSyncMinutes ?? ""),
@@ -64,6 +66,7 @@ export function syncConfigFromDraft(
   return parseSyncConfig({
     ...current,
     extraRelays: draft.extraRelays,
+    monitorPubkeys: draft.monitorPubkeys,
     kinds: {
       include: include.length ? include : null,
       exclude: kinds(draft.excludeKinds, "Kinds to skip"),

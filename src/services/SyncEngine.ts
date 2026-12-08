@@ -23,6 +23,7 @@ import {
   toArray,
 } from "rxjs";
 import { pool } from "./Nostr";
+import { isOfflineSyncRelay } from "./SyncMonitors";
 import { loadSyncOutboxes, relayAuthOptions } from "./SyncNostr";
 import { resolveTargets } from "./SyncSources";
 import type {
@@ -214,11 +215,12 @@ export function authorRelays(
   outboxes: string[],
   extraRelays: string[],
   maxRelaysPerUser: number | null,
+  offline: (url: string) => boolean = isOfflineSyncRelay,
 ): string[] {
-  const own = relaySet(outboxes);
+  const own = relaySet(outboxes).filter((url) => !offline(url));
   return relaySet(
     maxRelaysPerUser === null ? own : own.slice(0, maxRelaysPerUser),
-    extraRelays,
+    relaySet(extraRelays).filter((url) => !offline(url)),
   );
 }
 
@@ -385,18 +387,30 @@ export async function syncAuthor(
   try {
     phase("discovering");
     const outboxes = (await loadSyncOutboxes([pubkey], signal)).get(pubkey);
+    const skipped = new Set<string>();
     const relays = authorRelays(
       outboxes ?? [],
       config.extraRelays,
       config.sync.maxRelaysPerUser,
+      (url) => {
+        if (!isOfflineSyncRelay(url)) return false;
+        skipped.add(url);
+        return true;
+      },
     );
+    if (skipped.size)
+      log(
+        `Skipped offline source relays for ${pubkey}: ${[...skipped].join(", ")}`,
+      );
     if (signal?.aborted) {
       errors.push(STOPPED);
       return result("skipped", cursor);
     }
     if (relays.length === 0) {
       errors.push(
-        "No relay list (NIP-65) found, and no extra relays to search",
+        skipped.size
+          ? "All source relays reported offline"
+          : "No relay list (NIP-65) found, and no extra relays to search",
       );
       return result("skipped", cursor);
     }

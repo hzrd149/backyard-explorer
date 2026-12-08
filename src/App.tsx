@@ -36,17 +36,17 @@ import type { TimelineFeed } from "./services/TimelineFeed";
 // The sync dashboard brings its own relay pool, so it loads on first use
 const SyncDashboard = lazy(() => import("./componnts/sync/SyncDashboard"));
 
-/** Starts automatic syncing at launch when it is turned on */
-function startAutoSync() {
+/** Warm selected relay monitors and start automatic sync if configured. */
+function startSyncServices() {
   try {
     const stored = JSON.parse(localStorage.getItem("sync-config") ?? "null");
-    if (!stored?.autoSyncMinutes) return;
+    if (!stored?.autoSyncMinutes && !stored?.monitorPubkeys?.length) return;
   } catch {
     return;
   }
   import("./services/SyncController").then(
     ({ scheduleAutoSync }) => scheduleAutoSync(),
-    (error) => console.error("Failed to start automatic sync", error),
+    (error) => console.error("Failed to start sync services", error),
   );
 }
 
@@ -68,7 +68,7 @@ function App() {
   /** A full-page view covers the search page */
   const coverOpen = () => settingsOpen() || syncOpen();
 
-  onMount(startAutoSync);
+  onMount(startSyncServices);
 
   onMount(async () => {
     const supported = await isSearchSupported();

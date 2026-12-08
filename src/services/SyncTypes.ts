@@ -45,8 +45,10 @@ export interface SyncTuning {
 /** Sync options as stored. Synced events always go to the app's local relays */
 export interface SyncAppConfig {
   version: 1;
-  /** Source relays always queried in addition to discovered outboxes */
+  /** Additional source relays, subject to the same monitor exclusions as outboxes */
   extraRelays: string[];
+  /** NIP-66 monitor pubkeys trusted for remote source selection */
+  monitorPubkeys: string[];
   kinds: {
     /** Kind allowlist; null requests every authored kind */
     include: number[] | null;

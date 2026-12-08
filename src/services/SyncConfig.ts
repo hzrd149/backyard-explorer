@@ -16,11 +16,13 @@ import type {
 
 const CONFIG_STORAGE_KEY = "sync-config";
 const STATE_STORAGE_KEY = "sync-state";
+export const MAX_SYNC_MONITORS = 2;
 
 export function defaultSyncConfig(): SyncAppConfig {
   return {
     version: 1,
     extraRelays: [],
+    monitorPubkeys: [],
     kinds: { include: null, exclude: [] },
     sync: {
       relayConcurrency: 10,
@@ -176,6 +178,20 @@ export function parseSyncConfig(value: unknown): SyncAppConfig {
     throw new Error("kinds.include and kinds.exclude must not overlap");
   }
   const sync = object(root.sync, "sync");
+  const monitors = root.monitorPubkeys ?? [];
+  if (!Array.isArray(monitors))
+    throw new Error("monitorPubkeys must be an array");
+  const monitorPubkeys = [
+    ...new Set(
+      monitors.map((value) => {
+        const key = typeof value === "string" && normalizeSyncPubkey(value);
+        if (!key) throw new Error("Invalid relay monitor public key");
+        return key;
+      }),
+    ),
+  ];
+  if (monitorPubkeys.length > MAX_SYNC_MONITORS)
+    throw new Error(`Select at most ${MAX_SYNC_MONITORS} relay monitors`);
   if (root.relayAuth !== undefined && typeof root.relayAuth !== "boolean") {
     throw new Error("relayAuth must be a boolean");
   }
@@ -183,6 +199,7 @@ export function parseSyncConfig(value: unknown): SyncAppConfig {
   return {
     version: 1,
     extraRelays: relayList(root.extraRelays, "extraRelays"),
+    monitorPubkeys,
     kinds: { include, exclude },
     sync: {
       relayConcurrency: integer(sync.relayConcurrency, "sync.relayConcurrency"),

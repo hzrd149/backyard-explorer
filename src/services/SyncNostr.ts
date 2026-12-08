@@ -7,6 +7,7 @@ import type {
 import type { Profile } from "applesauce-common/casts";
 import type { SyncAuthContext } from "applesauce-loaders/loaders";
 import { eventStore, firstLoaded, getUser } from "./Nostr";
+import { configureSyncMonitors } from "./SyncMonitors";
 import type { SyncAppConfig, SyncRunConfig } from "./SyncTypes";
 
 /**
@@ -19,6 +20,7 @@ let timeoutMs = 30_000;
 /** Applies the current sync options */
 export function configureSyncNostr(config: SyncRunConfig): void {
   timeoutMs = config.sync.timeoutMs;
+  configureSyncMonitors(config.monitorPubkeys);
 }
 
 interface WindowSigner {
