@@ -41,7 +41,7 @@ export const LOOKUP_PROVIDERS: Record<
 };
 
 /**
- * The editable form state of the settings page, saved all at once. Empty
+ * The editable form state of the settings page. Empty
  * server URLs and lists mean the app's default is used.
  */
 export interface SettingsDraft {
@@ -127,8 +127,7 @@ export function configFromDraft(draft: SettingsDraft): Config {
     openRanking: isEnabled("openranking")
       ? { provider: draft.openRankingProvider.trim() || undefined }
       : undefined,
-    lookupProviders:
-      enabledProviders.length > 0 ? enabledProviders : DEFAULT_LOOKUP_PROVIDERS,
+    lookupProviders: enabledProviders,
     blossomProxy: draft.blossomProxy.trim() || undefined,
     autoPinMedia: draft.autoPinMedia,
     autoTrustMedia: draft.autoTrustMedia,

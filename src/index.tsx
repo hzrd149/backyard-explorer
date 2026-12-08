@@ -6,9 +6,8 @@ import App from "./App.tsx";
 // Import ConfigService first - it will set window.nostrdbConfig in its module initialization
 import {
   detectLocalBlossomProxy,
-  getLookupRelays,
+  localRelays$,
 } from "./services/ConfigService";
-import { lookupRelays$ } from "./services/Nostr";
 import { installBlobRecovery } from "./services/BlobRecovery";
 import { loadBlobPins } from "./services/BlobPins";
 
@@ -31,8 +30,9 @@ await Promise.all([
   loadBlobPins(),
 ]);
 
-// Events and profiles the local relays don't have are looked up here
-lookupRelays$.next(getLookupRelays());
+localRelays$.subscribe((localRelays) =>
+  window.nostrdb.configure?.({ localRelays }),
+);
 
 // Fetch, verify and cache media the local Blossom proxy couldn't find
 installBlobRecovery();

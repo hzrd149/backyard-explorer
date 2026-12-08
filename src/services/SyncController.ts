@@ -10,6 +10,7 @@ import { type MediaCacheStats, SyncMediaCache } from "./SyncMediaCache";
 import {
   emptySyncState,
   loadSyncConfig,
+  syncConfig$,
   loadSyncState,
   syncDestinations,
   saveSyncConfig,
@@ -168,7 +169,6 @@ const [store, setStore] = createStore<SyncStore>({
   nextAutoSync: null,
   busyElsewhere: false,
 });
-configureSyncNostr(runConfig(store.config));
 
 /** The reactive sync dashboard state */
 export const syncStore = store;
@@ -188,13 +188,6 @@ function log(message: string): void {
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function setConfig(config: SyncAppConfig): void {
-  const saved = saveSyncConfig(config);
-  setStore("config", reconcile(saved));
-  configureSyncNostr(runConfig(saved));
-  scheduleAutoSync();
 }
 
 function saveState(state: SyncState): void {
@@ -519,7 +512,7 @@ export async function addSources(
     result.added.push(source);
   }
   if (result.added.length === 0) return result;
-  setConfig({ ...unwrap(store.config), sources });
+  saveSyncConfig({ ...unwrap(store.config), sources });
   log(
     `Added ${result.added.length} ${result.added.length === 1 ? "source" : "sources"}.`,
   );
@@ -566,7 +559,7 @@ async function labelSources(
     }
     if (labels.size === 0) return;
 
-    setConfig({
+    saveSyncConfig({
       ...unwrap(store.config),
       sources: store.config.sources.map((source) => {
         const label = labels.get(sourceKey(source));
@@ -580,7 +573,7 @@ async function labelSources(
 
 /** Stops tracking a source; cursors are kept for anything else tracking its keys */
 export function removeSource(key: string): void {
-  setConfig({
+  saveSyncConfig({
     ...unwrap(store.config),
     sources: store.config.sources.filter((source) => sourceKey(source) !== key),
   });
@@ -594,7 +587,7 @@ export async function relabelSource(
   const source = store.config.sources.find((s) => sourceKey(s) === key);
   if (!source) return;
   const text = label?.trim() || (await defaultSourceLabel(source));
-  setConfig({
+  saveSyncConfig({
     ...unwrap(store.config),
     sources: store.config.sources.map((s) => {
       if (sourceKey(s) !== key) return s;
@@ -657,3 +650,9 @@ export function scheduleAutoSync(): void {
     void startSync().finally(scheduleAutoSync);
   }, due - Date.now());
 }
+
+syncConfig$.subscribe((config) => {
+  setStore("config", reconcile(config));
+  configureSyncNostr(runConfig(config));
+  scheduleAutoSync();
+});

@@ -1,45 +1,30 @@
 import type { ProfilePointer } from "applesauce-core/helpers";
 import { planQuery, resolvePlan, tryPlanQuery } from "./QueryPlanner";
-import { getLookupProviders } from "./ConfigService";
+import { map, shareReplay, startWith, switchMap, from } from "rxjs";
+import { config$, getLookupProviders, localRelays$ } from "./ConfigService";
 import { createTimelineFeed, type TimelineFeed } from "./TimelineFeed";
 import { createAscendingFeed } from "./AscendingFeed";
 import { createAnchoredFeed } from "./AnchoredFeed";
 
-// Cache for search support status
-let searchSupported: boolean | null = null;
-
-// Check if search is supported by the database
-async function checkSearchSupport(): Promise<boolean> {
-  if (searchSupported !== null) {
-    return searchSupported;
-  }
-
+export async function isSearchSupported(): Promise<boolean> {
   try {
-    const db = window.nostrdb;
-    if (!db) {
-      searchSupported = false;
-      return false;
-    }
-
-    const features = await db.supports();
-    searchSupported = features.includes("search");
-    return searchSupported;
+    return (await window.nostrdb.supports()).includes("search");
   } catch (error) {
     console.error("Failed to check search support:", error);
-    searchSupported = false;
     return false;
   }
 }
 
-// Check if search is supported (cached)
-export async function isSearchSupported(): Promise<boolean> {
-  return await checkSearchSupport();
-}
+export const searchSupported$ = localRelays$.pipe(
+  switchMap(() => from(isSearchSupported()).pipe(startWith(undefined))),
+  shareReplay({ bufferSize: 1, refCount: true }),
+);
 
-// Check if lookup is supported (at least one provider is configured)
-export async function isLookupSupported(): Promise<boolean> {
+function isLookupSupported(): boolean {
   return getLookupProviders().length > 0;
 }
+
+export const lookupSupported$ = config$.pipe(map(isLookupSupported));
 
 // Check if a query requires search functionality (has search text)
 export function requiresSearch(query: string): boolean {
@@ -70,7 +55,7 @@ export async function searchFeed(query: string): Promise<TimelineFeed> {
   const plan = planQuery(query);
 
   // Only require search support if the query actually needs search functionality
-  if (plan.needsSearch && !(await checkSearchSupport())) {
+  if (plan.needsSearch && !(await isSearchSupported())) {
     throw new Error("Search not supported");
   }
 
@@ -102,7 +87,7 @@ export async function searchProfiles(query: string): Promise<ProfilePointer[]> {
     }
 
     // Check if lookup is supported
-    if (!(await isLookupSupported())) {
+    if (!isLookupSupported()) {
       throw new Error("No lookup providers are configured");
     }
 

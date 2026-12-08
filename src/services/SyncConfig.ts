@@ -1,3 +1,4 @@
+import { BehaviorSubject } from "rxjs";
 import { normalizeRelayUrl, relaySet } from "applesauce-core/helpers";
 import { normalizeSyncPubkey } from "./SyncPubkeys";
 import {
@@ -262,7 +263,7 @@ function readStorage<T>(
   fallback: () => T,
 ): T {
   try {
-    const stored = localStorage.getItem(key);
+    const stored = globalThis.localStorage?.getItem(key);
     if (stored) return parse(JSON.parse(stored));
   } catch (error) {
     console.error(`Failed to load ${key} from localStorage:`, error);
@@ -274,6 +275,9 @@ function readStorage<T>(
 export function loadSyncConfig(): SyncAppConfig {
   return readStorage(CONFIG_STORAGE_KEY, parseSyncConfig, defaultSyncConfig);
 }
+
+const syncConfigSubject = new BehaviorSubject(loadSyncConfig());
+export const syncConfig$ = syncConfigSubject.asObservable();
 
 /** The relays synced events are copied to: the app's local relays, normalized */
 export function syncDestinations(localRelays: readonly string[]): string[] {
@@ -291,6 +295,7 @@ export function syncDestinations(localRelays: readonly string[]): string[] {
 export function saveSyncConfig(config: SyncAppConfig): SyncAppConfig {
   const parsed = parseSyncConfig(config);
   localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(parsed));
+  syncConfigSubject.next(parsed);
   return parsed;
 }
 

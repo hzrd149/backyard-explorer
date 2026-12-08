@@ -1,3 +1,4 @@
+import { BehaviorSubject, distinctUntilChanged, map } from "rxjs";
 import type { NostrDBConfig } from "window.nostrdb.js/dist/interface";
 
 const CONFIG_STORAGE_KEY = "nostrdb-config";
@@ -62,32 +63,10 @@ export type Config = Partial<NostrDBConfig> & {
 
 let detectedBlossomProxy: string | undefined;
 
-// Initialize config immediately when this module loads (before any imports)
-// This ensures window.nostrdbConfig is set before window.nostrdb.js initializes
-(function initializeConfig() {
-  try {
-    const stored = localStorage.getItem(CONFIG_STORAGE_KEY);
-
-    const parsed: Config = stored ? JSON.parse(stored) : {};
-
-    // The library no longer defaults to the local relay, so the app provides
-    // its own default unless the user explicitly configured relays
-    (window as any).nostrdbConfig = {
-      localRelays: DEFAULT_LOCAL_RELAYS,
-      ...parsed,
-    };
-  } catch (error) {
-    console.error("Failed to initialize config:", error);
-
-    // Fall back to app defaults on error
-    (window as any).nostrdbConfig = { localRelays: DEFAULT_LOCAL_RELAYS };
-  }
-})();
-
 /** Load configuration from localStorage merged with app defaults */
 export function loadConfig(): Config {
   try {
-    const stored = localStorage.getItem(CONFIG_STORAGE_KEY);
+    const stored = globalThis.localStorage?.getItem(CONFIG_STORAGE_KEY);
     if (stored) {
       const parsed: Config = JSON.parse(stored);
       return {
@@ -108,75 +87,49 @@ export function loadConfig(): Config {
 
 /** Save configuration to localStorage */
 export function saveConfig(config: Config): void {
-  try {
-    // Create a serializable version
-    const serializable: Config = {};
-
-    if (config.localRelays) serializable.localRelays = config.localRelays;
-    if (config.lookupRelays) serializable.lookupRelays = config.lookupRelays;
-    if (config.lookupProviders)
-      serializable.lookupProviders = config.lookupProviders;
-    if (config.primal) serializable.primal = config.primal;
-    if (config.nip50) serializable.nip50 = config.nip50;
-    if (config.relatr) serializable.relatr = config.relatr;
-    if (config.openRanking) serializable.openRanking = config.openRanking;
-    if (config.blossomProxy) serializable.blossomProxy = config.blossomProxy;
-    if (config.autoPinMedia === false) serializable.autoPinMedia = false;
-    if (config.autoTrustMedia === false) serializable.autoTrustMedia = false;
-
-    localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(serializable));
-  } catch (error) {
-    console.error("Failed to save config to localStorage:", error);
-  }
+  localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(config));
 }
 
-/** Get current configuration */
+const configSubject = new BehaviorSubject<Config>(loadConfig());
+export const config$ = configSubject.asObservable();
+if (typeof window !== "undefined") window.nostrdbConfig = configSubject.value;
+
+function relays$(key: "localRelays" | "lookupRelays", defaults: string[]) {
+  return config$.pipe(
+    map((config) => config[key] ?? defaults),
+    distinctUntilChanged(
+      (a, b) => a.length === b.length && a.every((url, i) => url === b[i]),
+    ),
+  );
+}
+
+export const localRelays$ = relays$("localRelays", DEFAULT_LOCAL_RELAYS);
+export const lookupRelays$ = relays$("lookupRelays", DEFAULT_LOOKUP_RELAYS);
+
 export function getConfig(): Config {
-  return window.nostrdbConfig || loadConfig();
+  return configSubject.value;
 }
 
-/** The relays to look up missing events and profiles on */
-export function getLookupRelays(): string[] {
-  const relays = getConfig().lookupRelays;
-  return relays?.length ? relays : DEFAULT_LOOKUP_RELAYS;
-}
-
-/** Get the ordered list of enabled lookup providers */
 export function getLookupProviders(): LookupProviderId[] {
-  const config = getConfig();
-  return config.lookupProviders?.length
-    ? config.lookupProviders
-    : DEFAULT_LOOKUP_PROVIDERS;
+  return getConfig().lookupProviders ?? DEFAULT_LOOKUP_PROVIDERS;
 }
 
-/** Update configuration and apply to window.nostrdbConfig */
+function applyConfig(config: Config): void {
+  const removedProxy = getConfig().blossomProxy && !config.blossomProxy;
+  window.nostrdbConfig = config;
+  configSubject.next(config);
+  if (removedProxy) void detectLocalBlossomProxy();
+}
+
 export function updateConfig(updates: Config): void {
-  const currentConfig = getConfig();
-  const newConfig: Config = {
-    ...currentConfig,
-    ...updates,
-  } as Config;
-
-  // Apply to window
-  (window as any).nostrdbConfig = newConfig;
-
-  // Save to localStorage
-  saveConfig(newConfig);
-
-  // Reload the page to apply changes (window.nostrdb.js needs to reinitialize)
-  window.location.reload();
+  const config = { ...getConfig(), ...updates };
+  saveConfig(config);
+  applyConfig(config);
 }
 
-/** Reset configuration to defaults */
 export function resetConfig(): void {
-  // Clear the config completely to use app defaults
   localStorage.removeItem(CONFIG_STORAGE_KEY);
-
-  // Clear window config
-  delete (window as any).nostrdbConfig;
-
-  // Reload the page to apply changes (window.nostrdb.js needs to reinitialize)
-  window.location.reload();
+  applyConfig(loadConfig());
 }
 
 /** Get Blossom proxy URL from configuration */

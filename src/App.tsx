@@ -1,3 +1,6 @@
+import { syncConfig$ } from "./services/SyncConfig";
+import { filter, take } from "rxjs";
+import { use$ } from "./services/Reactive";
 import {
   createSignal,
   onMount,
@@ -19,7 +22,7 @@ import Lightbox from "./componnts/Lightbox";
 import EventDetails from "./componnts/EventDetails";
 import { SearchProvider } from "./context/SearchContext";
 import {
-  isSearchSupported,
+  searchSupported$,
   requiresSearch,
   requiresProfileLookup,
   searchFeed,
@@ -38,25 +41,27 @@ const SyncDashboard = lazy(() => import("./componnts/sync/SyncDashboard"));
 
 /** Warm selected relay monitors and start automatic sync if configured. */
 function startSyncServices() {
-  try {
-    const stored = JSON.parse(localStorage.getItem("sync-config") ?? "null");
-    if (!stored?.autoSyncMinutes && !stored?.monitorPubkeys?.length) return;
-  } catch {
-    return;
-  }
-  import("./services/SyncController").then(
-    ({ scheduleAutoSync }) => scheduleAutoSync(),
-    (error) => console.error("Failed to start sync services", error),
-  );
+  const subscription = syncConfig$
+    .pipe(
+      filter(
+        (config) =>
+          !!config.autoSyncMinutes || config.monitorPubkeys.length > 0,
+      ),
+      take(1),
+    )
+    .subscribe(() => {
+      void import("./services/SyncController").catch((error) =>
+        console.error("Failed to start sync services", error),
+      );
+    });
+  onCleanup(() => subscription.unsubscribe());
 }
 
 function App() {
   const [feed, setFeed] = createSignal<TimelineFeed | null>(null);
   const [profiles, setProfiles] = createSignal<ProfilePointer[]>([]);
   const [isLoading, setIsLoading] = createSignal(false);
-  const [searchSupported, setSearchSupported] = createSignal<boolean | null>(
-    null,
-  );
+  const searchSupported = use$(() => searchSupported$);
   const [error, setError] = createSignal<string | null>(null);
 
   // Use URL state as source of truth for search query
@@ -69,11 +74,6 @@ function App() {
   const coverOpen = () => settingsOpen() || syncOpen();
 
   onMount(startSyncServices);
-
-  onMount(async () => {
-    const supported = await isSearchSupported();
-    setSearchSupported(supported);
-  });
 
   // The query without `view:` tokens — switching display modes must not re-fetch
   const fetchQuery = createMemo(() => stripViewTokens(query()));
@@ -473,7 +473,7 @@ function App() {
                 !feed() &&
                 !isLoading() &&
                 !error() &&
-                searchSupported() !== null &&
+                searchSupported() !== undefined &&
                 noResults()}
             </>
           )}

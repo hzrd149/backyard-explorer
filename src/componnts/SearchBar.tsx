@@ -1,3 +1,4 @@
+import { use$ } from "../services/Reactive";
 import {
   createSignal,
   createEffect,
@@ -10,10 +11,7 @@ import {
 } from "solid-js";
 import { npubEncode } from "applesauce-core/helpers";
 import { searchExamples } from "../examples";
-import {
-  isSearchSupported,
-  isLookupSupported,
-} from "../services/SearchService";
+import { searchSupported$, lookupSupported$ } from "../services/SearchService";
 import {
   decodePubkey,
   planQuery,
@@ -70,12 +68,8 @@ export default function SearchBar(props: SearchBarProps) {
     createSignal("");
   const [placeholder, setPlaceholder] = createSignal("");
   const [shuffledExamples, setShuffledExamples] = createSignal<string[]>([]);
-  const [searchSupported, setSearchSupported] = createSignal<boolean | null>(
-    null,
-  );
-  const [lookupSupported, setLookupSupported] = createSignal<boolean | null>(
-    null,
-  );
+  const searchSupported = use$(() => searchSupported$);
+  const lookupSupported = use$(() => lookupSupported$);
 
   // Editor state
   const [cursor, setCursor] = createSignal(0);
@@ -104,20 +98,7 @@ export default function SearchBar(props: SearchBarProps) {
     }
   });
 
-  // Check support status on mount
-  onMount(async () => {
-    // Check search and lookup support
-    try {
-      const searchSupport = await isSearchSupported();
-      const lookupSupport = await isLookupSupported();
-      setSearchSupported(searchSupport);
-      setLookupSupported(lookupSupport);
-    } catch (error) {
-      console.error("Failed to check support status:", error);
-      setSearchSupported(false);
-      setLookupSupported(false);
-    }
-
+  onMount(() => {
     // Initialize shuffled examples
     const shuffled = shuffleArray([...searchExamples]);
     setShuffledExamples(shuffled);
@@ -515,13 +496,21 @@ export default function SearchBar(props: SearchBarProps) {
         <div
           class={`badge badge-soft badge-sm ${searchSupported() ? "badge-success" : "badge-error"}`}
         >
-          {searchSupported() === null ? "⏳" : searchSupported() ? "✓" : "✗"}{" "}
+          {searchSupported() === undefined
+            ? "⏳"
+            : searchSupported()
+              ? "✓"
+              : "✗"}{" "}
           Search
         </div>
         <div
           class={`badge badge-soft badge-sm ${lookupSupported() ? "badge-success" : "badge-error"}`}
         >
-          {lookupSupported() === null ? "⏳" : lookupSupported() ? "✓" : "✗"}{" "}
+          {lookupSupported() === undefined
+            ? "⏳"
+            : lookupSupported()
+              ? "✓"
+              : "✗"}{" "}
           Lookup
         </div>
       </div>

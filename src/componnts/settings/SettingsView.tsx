@@ -1,14 +1,14 @@
 import {
-  createMemo,
+  createEffect,
+  on,
   createSignal,
   For,
   onCleanup,
-  onMount,
   Show,
   type JSX,
 } from "solid-js";
 import { Dynamic } from "solid-js/web";
-import { createStore, unwrap, type SetStoreFunction } from "solid-js/store";
+import { createStore, reconcile, type SetStoreFunction } from "solid-js/store";
 import {
   getConfig,
   resetConfig,
@@ -23,7 +23,11 @@ import RelaySettings from "./RelaySettings";
 import MediaSettings from "./MediaSettings";
 import LookupSettings from "./LookupSettings";
 import SyncSettings from "./SyncSettings";
-import { syncConfigFromDraft } from "./SyncSettingsDraft";
+import {
+  syncDraftFromConfig,
+  syncConfigFromDraft,
+  type SyncSettingsDraft,
+} from "./SyncSettingsDraft";
 import {
   defaultSyncConfig,
   loadSyncConfig,
@@ -76,26 +80,6 @@ const CATEGORIES: Category[] = [
   },
 ];
 
-/** Whether a sync holds the cross-tab sync lock, so a reload would stop it */
-async function isSyncRunning(): Promise<boolean> {
-  try {
-    const state = await navigator.locks?.query();
-    return !!state?.held?.some((lock) => lock.name === "backyard-sync");
-  } catch {
-    return false;
-  }
-}
-
-/** Confirms reloading the app when that would stop a running sync */
-async function confirmStopSync(): Promise<boolean> {
-  return (
-    !(await isSyncRunning()) ||
-    confirm("A sync is running. Saving reloads the app and stops it. Save?")
-  );
-}
-
-const SAVED_FLAG = "backyard-settings-saved";
-
 /** Whether the viewport is wide enough to show categories beside their content */
 function createIsWide() {
   const query = window.matchMedia("(min-width: 768px)");
@@ -115,38 +99,59 @@ export default function SettingsView(props: {
   const isWide = createIsWide();
 
   const initial = draftFromConfig(getConfig(), loadSyncConfig());
-  const initialJson = JSON.stringify(initial);
-  const [draft, setDraft] = createStore<SettingsDraft>(
-    structuredClone(initial),
-  );
-  // Stringifying the store reads every field, so any edit recomputes this
-  const isDirty = createMemo(() => JSON.stringify(draft) !== initialJson);
-
-  const [saving, setSaving] = createSignal(false);
-  const [savedNotice, setSavedNotice] = createSignal(false);
+  const [draft, setDraft] = createStore(initial);
   const [saveError, setSaveError] = createSignal<string>();
+  const [syncErrors, setSyncErrors] = createStore<
+    Partial<Record<keyof SyncSettingsDraft, string>>
+  >({});
 
-  // Saving reloads the page, so the notice is shown by the reloaded page
-  onMount(() => {
-    if (sessionStorage.getItem(SAVED_FLAG)) {
-      sessionStorage.removeItem(SAVED_FLAG);
-      setSavedNotice(true);
-      const timer = setTimeout(() => setSavedNotice(false), 4000);
-      onCleanup(() => clearTimeout(timer));
-    }
-  });
+  createEffect(
+    on(
+      () => configFromDraft(draft),
+      (config) => {
+        try {
+          updateConfig(config);
+          setSaveError(undefined);
+        } catch (error) {
+          setSaveError(String(error));
+        }
+      },
+      { defer: true },
+    ),
+  );
+
+  // Validate each edit against the last saved values. An unfinished input
+  // must not prevent a different field from saving or overwrite tracked people.
+  for (const key of Object.keys(initial.sync) as (keyof SyncSettingsDraft)[]) {
+    createEffect(
+      on(
+        () => draft.sync[key],
+        (value) => {
+          try {
+            const current = loadSyncConfig();
+            const next = { ...syncDraftFromConfig(current), [key]: value };
+            saveSyncConfig(syncConfigFromDraft(next, current));
+            setSyncErrors(key, undefined);
+          } catch (error) {
+            setSyncErrors(
+              key,
+              error instanceof Error ? error.message : String(error),
+            );
+          }
+        },
+        { defer: true },
+      ),
+    );
+  }
 
   const category = () => CATEGORIES.find((c) => c.id === props.section);
   /** The category shown: on wide screens one is always shown */
   const shown = () => category() ?? (isWide() ? CATEGORIES[0] : undefined);
 
-  const confirmDiscard = () =>
-    !isDirty() || confirm("Discard your unsaved settings changes?");
-
   const back = () => {
     // On narrow screens a category goes back to the list of categories
     if (!isWide() && category()) props.backTo("");
-    else if (confirmDiscard()) props.backTo(undefined);
+    else props.backTo(undefined);
   };
 
   // Tabs replace each other on wide screens, but drill in on narrow ones
@@ -155,49 +160,19 @@ export default function SettingsView(props: {
     props.open(id, isWide() ? "replace" : "push");
   };
 
-  const save = async () => {
-    const values = unwrap(draft);
-    setSaveError(undefined);
-    // Sync options are stored on their own; check them before anything is saved
-    let syncConfig;
-    if (JSON.stringify(values.sync) !== JSON.stringify(initial.sync)) {
-      try {
-        syncConfig = syncConfigFromDraft(values.sync, loadSyncConfig());
-      } catch (error) {
-        setSaveError(
-          `Sync: ${error instanceof Error ? error.message : String(error)}`,
-        );
-        return;
-      }
-    }
-    if (!(await confirmStopSync())) return;
-
-    setSaving(true);
-    sessionStorage.setItem(SAVED_FLAG, "1");
-    if (syncConfig) saveSyncConfig(syncConfig);
-    updateConfig(configFromDraft(values));
-  };
-
-  const discard = () => {
-    setDraft(structuredClone(initial));
-    setSaveError(undefined);
-  };
-
-  const reset = async () => {
+  const reset = () => {
     if (
       !confirm(
         "Reset all settings to their defaults? Pinned media and the people you sync are kept.",
       )
     )
       return;
-    if (!(await confirmStopSync())) return;
-    setSaving(true);
-    sessionStorage.setItem(SAVED_FLAG, "1");
     saveSyncConfig({
       ...defaultSyncConfig(),
       sources: loadSyncConfig().sources,
     });
     resetConfig();
+    setDraft(reconcile(draftFromConfig(getConfig(), loadSyncConfig())));
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
@@ -210,7 +185,7 @@ export default function SettingsView(props: {
   onCleanup(() => window.removeEventListener("keydown", onKeyDown));
 
   // window.nostr.js's floating connect button (a shadow root on <body>) would
-  // cover the footer's buttons on phones, and isn't needed in settings
+  // cover controls on phones, and isn't needed in settings
   const widgets = [...document.body.children].filter(
     (el): el is HTMLElement => el instanceof HTMLElement && !!el.shadowRoot,
   );
@@ -299,8 +274,7 @@ export default function SettingsView(props: {
             <button
               type="button"
               class="btn btn-ghost w-full justify-start text-error"
-              onClick={() => void reset()}
-              disabled={saving()}
+              onClick={reset}
             >
               <Icon path="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
               Reset to defaults
@@ -334,63 +308,18 @@ export default function SettingsView(props: {
                 </div>
               </div>
 
-              {/* Settings apply on save, which reloads the app. The footer is
-                  always shown so nothing moves when changes are made */}
-              <footer class="shrink-0 border-t border-base-300 bg-base-100 pb-[env(safe-area-inset-bottom)]">
-                <div class="flex w-full max-w-3xl items-center gap-2 px-4 py-3 sm:gap-3 sm:px-8 lg:px-12">
-                  <button
-                    type="button"
-                    class="btn btn-primary px-4 sm:min-w-24"
-                    onClick={() => void save()}
-                    disabled={!isDirty() || saving()}
-                  >
-                    <Show
-                      when={saving()}
-                      fallback={
-                        <Show
-                          when={savedNotice() && !isDirty()}
-                          fallback="Save"
-                        >
-                          <Icon path="M5 13l4 4L19 7" />
-                          Saved
-                        </Show>
-                      }
-                    >
-                      <span class="loading loading-spinner" />
-                      Saving
-                    </Show>
-                  </button>
-                  <button
-                    type="button"
-                    class="btn btn-ghost px-3 sm:px-4"
-                    onClick={discard}
-                    disabled={!isDirty() || saving()}
-                  >
-                    Discard
-                  </button>
-                  <span
-                    class="min-w-0 text-sm sm:inline"
-                    classList={{
-                      hidden: !saveError(),
-                      truncate: !saveError(),
-                      "text-error": !!saveError(),
-                      "text-success":
-                        !saveError() && savedNotice() && !isDirty(),
-                      "text-base-content/60":
-                        !saveError() && (!savedNotice() || isDirty()),
-                    }}
-                    role="status"
-                    title={saveError()}
-                  >
-                    {saveError() ??
-                      (isDirty()
-                        ? "Unsaved changes. Saving reloads the app."
-                        : savedNotice()
-                          ? "Settings saved"
-                          : "No unsaved changes")}
-                  </span>
-                </div>
-              </footer>
+              <Show
+                when={
+                  saveError() ||
+                  (c().id === "sync" && Object.values(syncErrors).join("; "))
+                }
+              >
+                {(message) => (
+                  <p class="px-4 py-2 text-error" role="alert">
+                    Could not save: {message()}
+                  </p>
+                )}
+              </Show>
             </main>
           )}
         </Show>

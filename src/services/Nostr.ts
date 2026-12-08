@@ -1,3 +1,4 @@
+import { lookupRelays$ } from "./ConfigService";
 import { castUser, type User } from "applesauce-common/casts";
 import { EventStore } from "applesauce-core";
 import { verifyEvent } from "applesauce-core/helpers";
@@ -12,7 +13,6 @@ import type {
 import { createEventLoaderForStore } from "applesauce-loaders/loaders";
 import { RelayPool } from "applesauce-relay";
 import {
-  BehaviorSubject,
   filter,
   firstValueFrom,
   fromEvent,
@@ -40,9 +40,6 @@ eventStore.verifyEvent = verifyEvent;
 
 /** The relay pool for everything that leaves the local relays */
 export const pool = new RelayPool();
-
-/** Relays asked for events and profiles the local relays and relay hints don't have */
-export const lookupRelays$ = new BehaviorSubject<string[]>([]);
 
 /** Reads from the local relays through window.nostrdb, once it has loaded */
 function localRequest(filters: Filter[]) {

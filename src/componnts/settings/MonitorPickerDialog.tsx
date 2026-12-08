@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onMount, Show } from "solid-js";
+import { createMemo, For, onMount, Show } from "solid-js";
 import { MAX_SYNC_MONITORS } from "../../services/SyncConfig";
 import {
   discoverSyncMonitors,
@@ -13,7 +13,6 @@ export default function MonitorPickerDialog(props: {
   close: () => void;
 }) {
   let dialog!: HTMLDialogElement;
-  const [selection, setSelection] = createSignal([...props.selected]);
   const status = use$(discoverSyncMonitors);
   const monitors = use$(() => syncMonitors$);
   // Keep saved keys available even if their announcements haven't loaded.
@@ -44,14 +43,14 @@ export default function MonitorPickerDialog(props: {
             Choose trusted relay monitors
           </h3>
           <p class="text-sm opacity-70" role="status">
-            {selection().length} of {MAX_SYNC_MONITORS} selected. Leave empty to
-            disable.
+            {props.selected.length} of {MAX_SYNC_MONITORS} selected. Leave empty
+            to disable.
           </p>
         </div>
         <div class="min-h-0 space-y-3 overflow-y-auto">
           <For each={keys()}>
             {(key) => {
-              const checked = () => selection().includes(key);
+              const checked = () => props.selected.includes(key);
               const frequency = () =>
                 monitors()?.find((m) => m.event.pubkey === key)?.frequency;
               return (
@@ -61,13 +60,13 @@ export default function MonitorPickerDialog(props: {
                     class="checkbox"
                     checked={checked()}
                     disabled={
-                      !checked() && selection().length >= MAX_SYNC_MONITORS
+                      !checked() && props.selected.length >= MAX_SYNC_MONITORS
                     }
                     onChange={(e) =>
-                      setSelection(
+                      props.apply(
                         e.currentTarget.checked
-                          ? [...selection(), key]
-                          : selection().filter((k) => k !== key),
+                          ? [...props.selected, key]
+                          : props.selected.filter((k) => k !== key),
                       )
                     }
                   />
@@ -98,17 +97,7 @@ export default function MonitorPickerDialog(props: {
         </div>
         <div class="flex justify-end gap-2">
           <button type="button" class="btn" onClick={() => dialog.close()}>
-            Cancel
-          </button>
-          <button
-            type="button"
-            class="btn btn-primary"
-            onClick={() => {
-              props.apply(selection());
-              dialog.close();
-            }}
-          >
-            Apply
+            Done
           </button>
         </div>
       </div>
