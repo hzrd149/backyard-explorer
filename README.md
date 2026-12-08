@@ -8,13 +8,13 @@ $ npm install # or pnpm install or yarn install
 
 ### Optional: local CORS proxy for images
 
-With [Deno](https://deno.com/) installed, run this one-liner in a separate terminal to start [CORS Anywhere](https://github.com/Rob--W/cors-anywhere) for the local dev app:
+With [Deno](https://deno.com/) installed, run this command from the project directory in a separate terminal to start [CORS Anywhere](https://github.com/Rob--W/cors-anywhere):
 
 ```sh
-deno eval --no-lock --node-modules-dir=none 'import cors from "npm:cors-anywhere@0.4.4"; cors.createServer({originWhitelist:["http://localhost:5173"],removeHeaders:["cookie","authorization"]}).prependListener("request", req => { req.url = "/" + (new URLSearchParams(req.url.slice(2)).get("url") || "") }).listen(8080,"127.0.0.1")'
+pnpm cors
 ```
 
-In **Settings → Media → CORS proxy template**, enter `http://127.0.0.1:8080/?url={url}`. The command decodes the image URL before passing it to CORS Anywhere. If you open Backyard Explorer at a different origin, replace `http://localhost:5173` in the command with that origin.
+In **Settings → Media → CORS proxy template**, enter `http://127.0.0.1:8080/?url={url}`. The proxy accepts requests from `http://localhost:5173` by default. To use a different app origin, run e.g. `CORS_ORIGIN=http://localhost:4173 pnpm cors`.
 
 ## Available Scripts
 

@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "cors": "deno run --no-lock --node-modules-dir=none --allow-net --allow-env scripts/cors.js",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "format": "prettier --write .",
