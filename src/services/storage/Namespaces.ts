@@ -31,7 +31,7 @@ export const GROUP_DESCRIPTIONS: Record<StorageGroup, string> = {
     "Lookup providers, media trust, result filters and the timeline map",
   history: "Recent searches",
   pins: "Media URLs pinned to the hash of their bytes",
-  sync: "Sync sources, options, run history and list members",
+  sync: "Sync sources, options and run history",
   "sync-cursors": "Where each author's sync resumes",
   "sync-results": "Each author's last sync result",
 };

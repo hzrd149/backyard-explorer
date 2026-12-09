@@ -31,19 +31,20 @@ import { configureSyncNostr } from "./SyncNostr";
 import type { JsonValue } from "./storage/KvBackend";
 import { KvMap } from "./storage/KvMap";
 import {
-  membersKey,
   SYNC_HISTORY_KEY,
   SYNC_LEGACY_LAST_RUN_KEY,
   SYNC_MEMBERS_PREFIX,
-  type StoredMembers,
 } from "./storage/Keys";
+import { loadLocalLists } from "./SyncLists";
 import { loadStorageGroups, storageMap } from "./storage/StorageManager";
 import {
   encodeListPointer,
   findSource,
   followsPointer,
+  listPubkeys,
   parseListPointer,
   parseSourceInput,
+  pointerKey,
   sourceKey,
 } from "./SyncPointers";
 import {
@@ -55,6 +56,7 @@ import {
 import type {
   AuthorSyncResult,
   AuthorSyncStatus,
+  ListSource,
   SourceConfig,
   SyncAppConfig,
   SyncRunConfig,
@@ -62,7 +64,7 @@ import type {
   SyncTarget,
 } from "./SyncTypes";
 
-// Sync's run history, list members, cursors and results are used in full, so
+// Sync's run history, cursors and results are used in full, so
 // they are read in full, but only once Sync is opened or starts on its own
 // (the app renders without them). The Sync screen shows its load screen
 // meanwhile.
@@ -179,7 +181,10 @@ export interface SyncStore {
   history: JobSummary[];
   /** Each tracked author's latest result, by pubkey */
   authorResults: Record<string, AuthorRecord>;
-  /** List members from the latest resolution, by source key; null when it never loaded */
+  /**
+   * List members by source key, read from the local relays and updated by
+   * each run; null when the list couldn't be loaded, missing until known
+   */
   listMembers: Record<string, string[] | null>;
   log: LogLine[];
   /** When the next automatic sync is due */
@@ -214,7 +219,7 @@ async function createMediaRunner(
   });
 }
 
-/** Run history, list members and the legacy last run, in the "sync" namespace */
+/** Run history and the legacy last run, in the "sync" namespace */
 const syncData = () => storageMap("sync");
 
 function warnUnstored(what: string, cause: unknown): void {
@@ -247,28 +252,15 @@ function loadAuthorResults(): Record<string, AuthorRecord> | null {
   >;
 }
 
-function writeListMembers(key: string, pubkeys: string[] | null): void {
-  try {
-    const value: StoredMembers = { source: key, pubkeys };
-    syncData().setLarge(membersKey(key), value as unknown as JsonValue);
-  } catch (cause) {
-    warnUnstored(`the members of ${key}`, cause);
-  }
-}
-
-function loadListMembers(): Record<string, string[] | null> {
-  const members: Record<string, string[] | null> = {};
+/**
+ * Older versions kept each list's members in the "sync" namespace; lists now
+ * live on the local relays, so those keys are dropped
+ */
+function dropStoredMembers(): void {
   const map = syncData();
-  for (const key of map.keys()) {
-    if (!key.startsWith(SYNC_MEMBERS_PREFIX) || KvMap.isPartKey(key)) continue;
-    const stored = map.getLarge<JsonValue>(key) as unknown as
-      StoredMembers | undefined;
-    if (stored && typeof stored.source === "string")
-      members[stored.source] = Array.isArray(stored.pubkeys)
-        ? stored.pubkeys
-        : null;
-  }
-  return members;
+  for (const key of map.keys())
+    if (key.startsWith(SYNC_MEMBERS_PREFIX) && !KvMap.isPartKey(key))
+      map.deleteLarge(key);
 }
 
 interface LegacyLastRun {
@@ -345,7 +337,7 @@ const [store, setStore] = createStore<SyncStore>({
   state: structuredClone(liveState),
   jobs: [],
   ...loadHistory(),
-  listMembers: loadListMembers(),
+  listMembers: {},
   log: [],
   nextAutoSync: null,
   busyElsewhere: false,
@@ -651,7 +643,6 @@ async function runJob(
         // A list that failed to load keeps the members it last had
         if (progress.pubkeys || !store.listMembers[key]) {
           setStore("listMembers", key, progress.pubkeys ?? null);
-          writeListMembers(key, progress.pubkeys ?? null);
         }
         return;
       }
@@ -1055,8 +1046,40 @@ export function scheduleAutoSync(): void {
   }, due - Date.now());
 }
 
+/** List sources whose members are being read from the local relays */
+const readingMembers = new Set<string>();
+
+/** Show the members of lists not yet known, from their copies on the local relays */
+async function readListMembers(config: SyncAppConfig): Promise<void> {
+  const lists = config.sources.filter(
+    (source): source is ListSource =>
+      source.type === "list" &&
+      store.listMembers[sourceKey(source)] === undefined &&
+      !readingMembers.has(sourceKey(source)),
+  );
+  if (!lists.length) return;
+  for (const source of lists) readingMembers.add(sourceKey(source));
+  try {
+    const events = await loadLocalLists(runConfig(config), lists);
+    for (const source of lists) {
+      const pointer = parseListPointer(source.pointer);
+      const event = pointer && events.get(pointerKey(pointer));
+      // A run may have reported the members meanwhile
+      if (event && store.listMembers[sourceKey(source)] === undefined)
+        setStore("listMembers", sourceKey(source), listPubkeys(event));
+    }
+  } catch (error) {
+    console.warn("Couldn't read lists from the local relays", error);
+  } finally {
+    for (const source of lists) readingMembers.delete(sourceKey(source));
+  }
+}
+
+dropStoredMembers();
+
 syncConfig$.subscribe((config) => {
   setStore("config", reconcile(config));
   configureSyncNostr(runConfig(config));
   scheduleAutoSync();
+  void readListMembers(config);
 });

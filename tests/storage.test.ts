@@ -550,10 +550,8 @@ describe("local storage", () => {
       sources: [],
     });
     expect(storageMap("sync").getLarge("history")).toEqual([{ id: "run" }]);
-    expect(storageMap("sync").getLarge("members:list-a")).toEqual({
-      source: "list-a",
-      pubkeys: [PUBKEY],
-    });
+    // List members now live on the local relays, so they aren't moved
+    expect(storageMap("sync").has("members:list-a")).toBe(false);
     expect(storageMap("sync-cursors").get(PUBKEY)).toEqual({
       cursor: 10,
       lastSynced: 20,

@@ -1,6 +1,3 @@
-import { sha256 } from "@noble/hashes/sha2.js";
-import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
-
 /** Keys the app stores in each namespace group (see Namespaces.ts) */
 
 /** settings: the portable part of the app config (see ConfigService) */
@@ -33,19 +30,13 @@ export const STARTUP_KEYS = {
 export const SYNC_CONFIG_KEY = "config";
 /** sync: summaries of recent sync runs (JobSummary[]) */
 export const SYNC_HISTORY_KEY = "history";
-/** sync: the members a list source last resolved to, one key per source */
+/** sync: where older versions kept each list source's members, now on the local relays */
 export const SYNC_MEMBERS_PREFIX = "members:";
 
 /** sync-cursors: one { cursor?, lastSynced? } per author pubkey (see SyncState) */
 export interface StoredCursor {
   cursor?: number | null;
   lastSynced?: number;
-}
-
-/** sync: a list source's members, keyed by its source key */
-export interface StoredMembers {
-  source: string;
-  pubkeys: string[] | null;
 }
 
 /** The legacy localStorage keys, moved into IndexedDB once */
@@ -77,10 +68,3 @@ export const PORTABLE_CONFIG_FIELDS = [
 
 /** sync: the last run as stored by versions before run history, kept until history replaces it */
 export const SYNC_LEGACY_LAST_RUN_KEY = "legacy-last-run";
-
-/** The sync key a list source's members are stored under */
-export function membersKey(sourceKey: string): string {
-  return sourceKey.length <= 200
-    ? `${SYNC_MEMBERS_PREFIX}${sourceKey}`
-    : `${SYNC_MEMBERS_PREFIX}~${bytesToHex(sha256(utf8ToBytes(sourceKey)))}`;
-}

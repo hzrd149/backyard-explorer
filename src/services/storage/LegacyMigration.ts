@@ -4,7 +4,6 @@ import type { MapGroup } from "./Namespaces";
 import {
   HISTORY_QUERIES_KEY,
   LEGACY_KEYS,
-  membersKey,
   PORTABLE_CONFIG_FIELDS,
   SETTINGS_CONFIG_KEY,
   SETTINGS_RESULT_FILTERS_KEY,
@@ -14,7 +13,6 @@ import {
   SYNC_HISTORY_KEY,
   SYNC_LEGACY_LAST_RUN_KEY,
   type StoredCursor,
-  type StoredMembers,
 } from "./Keys";
 
 /** Set once the localStorage data has been moved into IndexedDB */
@@ -99,20 +97,6 @@ export function migrateLegacyStorage(
   const lastRun = readJson(storage, LEGACY_KEYS.syncLastRun);
   if (isRecord(lastRun) && !sync.has(SYNC_LEGACY_LAST_RUN_KEY))
     put(sync, SYNC_LEGACY_LAST_RUN_KEY, lastRun, true);
-
-  const members = readJson(storage, LEGACY_KEYS.syncMembers);
-  if (isRecord(members))
-    for (const [source, pubkeys] of Object.entries(members)) {
-      const key = membersKey(source);
-      if (sync.has(key)) continue;
-      const value: StoredMembers = {
-        source,
-        pubkeys: Array.isArray(pubkeys)
-          ? pubkeys.filter((p): p is string => typeof p === "string")
-          : null,
-      };
-      put(sync, key, value as unknown as JsonValue, true);
-    }
 
   const state = readJson(storage, LEGACY_KEYS.syncState);
   if (isRecord(state) && maps["sync-cursors"].size === 0) {

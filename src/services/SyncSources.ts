@@ -1,5 +1,6 @@
 import { isAddressableKind } from "applesauce-core/helpers";
 import type { NostrEvent } from "applesauce-core/helpers/event";
+import { loadLocalLists, resolveList } from "./SyncLists";
 import { loadSyncEvent, loadSyncProfile } from "./SyncNostr";
 import {
   composeListLabel,
@@ -15,7 +16,7 @@ import {
 import type {
   ListSource,
   SourceConfig,
-  SyncAppConfig,
+  SyncRunConfig,
   SyncTarget,
 } from "./SyncTypes";
 
@@ -106,13 +107,15 @@ export async function defaultSourceLabel(
 }
 
 /**
- * Expands sources into the pubkeys to sync. List membership is loaded from
- * relays on every run, so changes are picked up. Explicit pubkey sources take
- * precedence over list members with the same pubkey. `onList` reports each
- * list's members, or undefined when it couldn't be loaded.
+ * Expands sources into the pubkeys to sync. Each list is loaded from the
+ * network on every run, so changes are picked up, and its newest copy is
+ * stored on the local relays, which a list the network can't supply falls
+ * back to. Explicit pubkey sources take precedence over list members with the
+ * same pubkey. `onList` reports each list's members, or undefined when it
+ * couldn't be loaded.
  */
 export async function resolveTargets(
-  config: SyncAppConfig,
+  config: SyncRunConfig,
   log: (message: string) => void,
   sources: SourceConfig[] = config.sources,
   onList?: (source: ListSource, pubkeys: string[] | undefined) => void,
@@ -121,34 +124,33 @@ export async function resolveTargets(
   const lists = sources.filter(
     (source): source is ListSource => source.type === "list",
   );
+  const local = lists.length
+    ? await loadLocalLists(config, lists)
+    : new Map<string, NostrEvent>();
 
   const loaded = await Promise.all(
     lists.map(async (source) => {
       const pointer = parseListPointer(source.pointer);
       if (!pointer) return { source, error: "pointer could not be decoded" };
-      try {
-        const event = await fetchListEvent(pointer);
-        return event
-          ? { source, event }
-          : { source, error: "event not found on any configured relay" };
-      } catch (error) {
-        return {
-          source,
-          error: error instanceof Error ? error.message : String(error),
-        };
-      }
+      return {
+        source,
+        ...(await resolveList(config, pointer, local.get(pointerKey(pointer)))),
+      };
     }),
   );
 
-  for (const { source, event, error } of loaded) {
+  for (const { source, event, from, error } of loaded) {
     const name = source.label ?? source.pointer;
     if (!event) {
       log(`Skipping list ${name}: ${error}.`);
       onList?.(source, undefined);
       continue;
     }
+    if (error) log(`List ${name}: ${error}.`);
     const pubkeys = listPubkeys(event);
-    log(`List ${name}: ${pubkeys.length} pubkeys.`);
+    log(
+      `List ${name}: ${pubkeys.length} pubkeys${from === "local" ? " (from the local relays)" : ""}.`,
+    );
     onList?.(source, pubkeys);
     for (const pubkey of pubkeys) {
       if (!targets.has(pubkey))
