@@ -120,25 +120,32 @@ export default function MediaSettings(props: {
           </p>
         </Show>
         <Show when={learnedMediaOrigins().length}>
-          <p class="text-sm">
-            Media from these origins is fetched through the proxy first. Direct
-            access is checked again after a week.
-          </p>
-          <For each={learnedMediaOrigins()}>
-            {(origin) => (
-              <div class="flex items-center justify-between gap-2">
-                <span class="break-all">{origin}</span>
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  aria-label={`Forget ${origin}`}
-                  onClick={() => forgetMediaOrigin(origin)}
-                >
-                  Forget
-                </button>
-              </div>
-            )}
-          </For>
+          <details class="collapse collapse-arrow border border-base-300 bg-base-100">
+            <summary class="collapse-title font-semibold">
+              Origins that need the proxy ({learnedMediaOrigins().length})
+            </summary>
+            <div class="collapse-content space-y-2">
+              <p class="text-sm">
+                Media from these origins is fetched through the proxy first.
+                Direct access is checked again after a week.
+              </p>
+              <For each={learnedMediaOrigins()}>
+                {(origin) => (
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="break-all">{origin}</span>
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      aria-label={`Forget ${origin}`}
+                      onClick={() => forgetMediaOrigin(origin)}
+                    >
+                      Forget
+                    </button>
+                  </div>
+                )}
+              </For>
+            </div>
+          </details>
         </Show>
       </SettingsGroup>
       <SettingsGroup
