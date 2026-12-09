@@ -1,4 +1,5 @@
 import { createSignal } from "solid-js";
+import { milestone } from "../Diagnostics";
 import type { JsonValue, KvNamespace } from "./KvBackend";
 
 export interface KvWriterOptions {
@@ -44,12 +45,15 @@ export class KvWriter {
   readonly lastError = this.errorSignal[0];
 
   private readonly namespace: () => Promise<KvNamespace>;
+  private readonly name: string;
 
   constructor(
+    name: string,
     namespace: () => Promise<KvNamespace>,
     options: KvWriterOptions = {},
   ) {
     this.namespace = namespace;
+    this.name = name;
     this.delayMs = options.delayMs ?? LOCAL_WRITE_DELAY_MS;
     this.retryMs = options.retryMs ?? RETRY_DELAY_MS;
   }
@@ -140,6 +144,11 @@ export class KvWriter {
         error instanceof Error ? error.message : String(error),
       );
       this.schedule(this.retryMs);
+      milestone(
+        "kv",
+        `${this.name} · write failed; ${this.pending.size} keys pending${this.clearing ? " plus clear" : ""}; retry scheduled`,
+        "warn",
+      );
       throw error;
     } finally {
       this.pendingSignal[1](this.pending.size + (this.clearing ? 1 : 0));

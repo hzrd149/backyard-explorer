@@ -65,7 +65,7 @@ export class KvMap {
   ) {
     this.name = name;
     this.namespace = namespace;
-    this.writer = new KvWriter(namespace, options);
+    this.writer = new KvWriter(name, namespace, options);
     this.pendingWrites = this.writer.pendingWrites;
     this.lastError = this.writer.lastError;
   }

@@ -1,3 +1,5 @@
+import { kvBatch } from "./KvDiagnostics";
+import { milestone } from "../Diagnostics";
 import {
   createKv,
   type KvCall,
@@ -167,7 +169,9 @@ class CvmNamespace implements KvNamespace {
   /** Lowered when a read doesn't arrive, so later reads ask for less */
   private ceiling = MAX_BATCH;
 
+  private readonly name: string;
   constructor(call: KvCall, name: string) {
+    this.name = name;
     this.kv = createKv(call, name);
   }
 
@@ -198,10 +202,17 @@ class CvmNamespace implements KvNamespace {
       const batch = rest.slice(0, this.pageSize());
       let hits: KvHit[];
       try {
-        hits = await this.kv.getMany(batch);
+        hits = await kvBatch("cvm", this.name, `get ${batch.length} keys`, () =>
+          this.kv.getMany(batch),
+        );
       } catch (error) {
         if (batch.length === 1 || !isTimeout(error)) throw error;
         this.ceiling = Math.max(1, Math.floor(batch.length / 4));
+        milestone(
+          "kv",
+          `cvm ${this.name} · read timed out; retrying with at most ${this.ceiling} keys`,
+          "warn",
+        );
         continue;
       }
       rest = rest.slice(batch.length);
@@ -215,7 +226,9 @@ class CvmNamespace implements KvNamespace {
   }
 
   async hasEntries() {
-    const page = await this.kv.scan({ limit: 1 });
+    const page = await kvBatch("cvm", this.name, "scan up to 1 entry", () =>
+      this.kv.scan({ limit: 1 }),
+    );
     return page.entries.length > 0;
   }
 
@@ -230,10 +243,20 @@ class CvmNamespace implements KvNamespace {
     while (true) {
       let page: KvPage;
       try {
-        page = await this.kv.scan({ cursor, limit });
+        page = await kvBatch(
+          "cvm",
+          this.name,
+          `scan up to ${limit} entries`,
+          () => this.kv.scan({ cursor, limit }),
+        );
       } catch (error) {
         if (limit === 1 || !isTimeout(error)) throw error;
         limit = this.ceiling = Math.max(1, Math.floor(limit / 4));
+        milestone(
+          "kv",
+          `cvm ${this.name} · scan timed out; retrying with at most ${limit} entries`,
+          "warn",
+        );
         continue;
       }
       for (const { key, value } of page.entries) {
@@ -248,15 +271,20 @@ class CvmNamespace implements KvNamespace {
 
   async setMany(entries: readonly (readonly [string, JsonValue])[]) {
     for (const batch of sizedBatches(entries))
-      await this.kv.setMany(batch.map(([key, value]) => ({ key, value })));
+      await kvBatch("cvm", this.name, `set ${batch.length} keys`, () =>
+        this.kv.setMany(batch.map(([key, value]) => ({ key, value }))),
+      );
   }
 
   async deleteMany(keys: readonly string[]) {
-    for (const batch of chunks(keys)) await this.kv.deleteMany(batch);
+    for (const batch of chunks(keys))
+      await kvBatch("cvm", this.name, `delete ${batch.length} keys`, () =>
+        this.kv.deleteMany(batch),
+      );
   }
 
   async clear() {
-    await this.kv.clear();
+    await kvBatch("cvm", this.name, "clear", () => this.kv.clear());
   }
 }
 

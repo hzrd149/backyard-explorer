@@ -108,7 +108,7 @@ export class KvLoader {
   ) {
     this.name = name;
     this.namespace = namespace;
-    this.writer = new KvWriter(namespace, options);
+    this.writer = new KvWriter(name, namespace, options);
     this.pendingWrites = this.writer.pendingWrites;
     this.lastError = this.writer.lastError;
     this.batchDelayMs = options.batchDelayMs ?? 20;
@@ -123,6 +123,10 @@ export class KvLoader {
   onChange(listener: KvLoaderListener): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  get queuedReads(): number {
+    return this.queued.size;
   }
 
   /** What is known about a key now, without reading it */

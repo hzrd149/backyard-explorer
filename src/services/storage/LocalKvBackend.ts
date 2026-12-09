@@ -1,4 +1,5 @@
 import { type JsonValue, type KvBackend, type KvNamespace } from "./KvBackend";
+import { kvBatch } from "./KvDiagnostics";
 import { hashPinUrl } from "../PinUrls";
 import { DEFAULT_NAMESPACES } from "./Namespaces";
 
@@ -125,23 +126,27 @@ class LocalNamespace implements KvNamespace {
   }
 
   async *entries(): AsyncIterable<[string, JsonValue]> {
-    const db = await openDatabase();
-    const records = await request<KvRecord[]>(
-      db.transaction(KV_STORE).objectStore(KV_STORE).getAll(range(this.ns)),
-    );
+    const records = await kvBatch("local", this.ns, "scan", async () => {
+      const db = await openDatabase();
+      return request<KvRecord[]>(
+        db.transaction(KV_STORE).objectStore(KV_STORE).getAll(range(this.ns)),
+      );
+    });
     for (const record of records) yield [record.key, record.value];
   }
 
   async getMany(keys: readonly string[]) {
     if (!keys.length) return [];
-    const db = await openDatabase();
-    const store = db.transaction(KV_STORE).objectStore(KV_STORE);
-    const records = await Promise.all(
-      keys.map((key) =>
-        request<KvRecord | undefined>(store.get([this.ns, key])),
-      ),
-    );
-    return records.map((record) => record?.value);
+    return kvBatch("local", this.ns, `get ${keys.length} keys`, async () => {
+      const db = await openDatabase();
+      const store = db.transaction(KV_STORE).objectStore(KV_STORE);
+      const records = await Promise.all(
+        keys.map((key) =>
+          request<KvRecord | undefined>(store.get([this.ns, key])),
+        ),
+      );
+      return records.map((record) => record?.value);
+    });
   }
 
   async hasEntries() {
@@ -155,21 +160,27 @@ class LocalNamespace implements KvNamespace {
   async setMany(entries: readonly (readonly [string, JsonValue])[]) {
     if (!entries.length) return;
     // IndexedDB has no batch limit, but one transaction keeps the write atomic
-    await write((store) => {
-      for (const [key, value] of entries)
-        store.put({ ns: this.ns, key, value } satisfies KvRecord);
-    });
+    await kvBatch("local", this.ns, `set ${entries.length} keys`, () =>
+      write((store) => {
+        for (const [key, value] of entries)
+          store.put({ ns: this.ns, key, value } satisfies KvRecord);
+      }),
+    );
   }
 
   async deleteMany(keys: readonly string[]) {
     if (!keys.length) return;
-    await write((store) => {
-      for (const key of keys) store.delete([this.ns, key]);
-    });
+    await kvBatch("local", this.ns, `delete ${keys.length} keys`, () =>
+      write((store) => {
+        for (const key of keys) store.delete([this.ns, key]);
+      }),
+    );
   }
 
   async clear() {
-    await write((store) => store.delete(range(this.ns)));
+    await kvBatch("local", this.ns, "clear", () =>
+      write((store) => store.delete(range(this.ns))),
+    );
   }
 }
 

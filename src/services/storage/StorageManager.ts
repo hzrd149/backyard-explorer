@@ -1,4 +1,5 @@
 import { createSignal } from "solid-js";
+import { registerStatus } from "../Diagnostics";
 import type { KvBackend } from "./KvBackend";
 import { KvMap } from "./KvMap";
 import { KvLoader } from "./KvLoader";
@@ -166,6 +167,22 @@ const writers = (): (KvMap | KvLoader)[] => [
   ...MAP_GROUPS.map((g) => maps[g]),
   pins,
 ];
+
+registerStatus(() =>
+  writers().flatMap((group) => {
+    const pendingWrites = group.pendingWrites();
+    const queuedReads = group === pins ? pins.queuedReads : 0;
+    if (!pendingWrites && !queuedReads) return [];
+    return [
+      {
+        process: group.name,
+        stage: group.lastError() ? "Write retry pending" : "Pending KV work",
+        pendingWrites,
+        queuedReads,
+      },
+    ];
+  }),
+);
 
 /**
  * The in-memory copy of a namespace group. After {@link initStorage} the
