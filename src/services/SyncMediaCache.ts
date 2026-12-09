@@ -16,6 +16,7 @@ import {
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { getBlobPin, normalizePinUrl, saveBlobPin } from "./BlobPins";
+import type { BlobInventory } from "./BlobInventory";
 import { fetchMediaBytes } from "./MediaCorsProxy";
 
 /**
@@ -278,6 +279,11 @@ export interface MediaCacheOptions {
   /** Download and pin unhashed media on first use (the app's "pin media" setting) */
   pinUnhashed?: boolean;
   downloadTimeoutMs?: number;
+  /**
+   * The cache's BUD-14 inventory: blobs it (probably) holds are skipped
+   * without asking the cache, and blobs stored here are recorded in it
+   */
+  inventory?: Pick<BlobInventory, "has" | "markStored">;
 }
 
 export class SyncMediaCache {
@@ -288,6 +294,7 @@ export class SyncMediaCache {
   readonly #pins: PinBook;
   readonly #pinUnhashed: boolean;
   readonly #downloadTimeoutMs: number;
+  readonly #inventory: MediaCacheOptions["inventory"];
   readonly #queued = new Map<string, CacheJob>();
   readonly #inFlight = new Set<string>();
   readonly #cached = new Set<string>();
@@ -307,6 +314,7 @@ export class SyncMediaCache {
     this.#pins = options.pins ?? blobPins;
     this.#pinUnhashed = options.pinUnhashed ?? true;
     this.#downloadTimeoutMs = options.downloadTimeoutMs ?? DOWNLOAD_TIMEOUT_MS;
+    this.#inventory = options.inventory;
   }
 
   enqueue(event: NostrEvent): void {
@@ -403,7 +411,15 @@ export class SyncMediaCache {
     );
   }
 
+  /** Whether the inventory says the cache already holds a blob */
+  #inInventory(hash: string): boolean {
+    if (this.#inventory?.has(hash) !== true) return false;
+    this.#cached.add(hash);
+    return true;
+  }
+
   async #cacheBlob(reference: MutableReference): Promise<void> {
+    if (this.#inInventory(reference.sha256)) return;
     try {
       await this.#put(reference.sha256, (url) => {
         for (const server of reference.servers)
@@ -442,7 +458,7 @@ export class SyncMediaCache {
           }
         }
       }
-      if (this.#cached.has(hash)) return;
+      if (this.#cached.has(hash) || this.#inInventory(hash)) return;
       // The cache re-fetches the URL and rejects bytes that don't match the
       // hash, so changed content is reported without replacing the pin
       await this.#put(hash, (target) => target.searchParams.append("url", url));
@@ -497,5 +513,6 @@ export class SyncMediaCache {
     }
     await response.body?.cancel();
     this.#cached.add(hash);
+    this.#inventory?.markStored(hash);
   }
 }

@@ -13,6 +13,7 @@ import { getThreadInfo, loadThreadRoot } from "../services/ThreadService";
 import { loadEvent } from "../services/Nostr";
 import { getEventBlobHashes, type BlobRef } from "../services/BlobHashes";
 import { getBlossomProxyUrl } from "../services/ConfigService";
+import { getBlobInventory } from "../services/BlobInventory";
 import { deepLink } from "../services/DeepLinks";
 import { KIND_NAMES } from "../services/QueryAssist";
 import { useSearch } from "../context/SearchContext";
@@ -93,8 +94,14 @@ async function loadAncestors(event: NostrEvent): Promise<NostrEvent[]> {
 
 type BlobStatus = "cached" | "missing" | "error";
 
-/** HEAD the local Blossom cache. Without server hints it can't fetch upstream, so 200 means stored */
+/**
+ * Whether the local Blossom cache stores a blob. Its BUD-14 inventory answers
+ * a likely hit locally; a miss, or a cache without one, is checked with HEAD,
+ * which without server hints can't fetch upstream, so 200 means stored.
+ */
 async function checkBlob(proxy: string, sha256: string): Promise<BlobStatus> {
+  // A miss may have been stored since the snapshot, so confirm those
+  if ((await getBlobInventory(proxy).check(sha256)) === true) return "cached";
   try {
     const response = await fetch(new URL(`/${sha256}`, proxy), {
       method: "HEAD",

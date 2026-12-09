@@ -6,6 +6,7 @@ import {
   observeBlobPin,
   saveBlobPin,
 } from "./BlobPins";
+import { getBlobInventory } from "./BlobInventory";
 import { isAutoTrustEnabled } from "./ConfigService";
 import { fetchMediaBytes } from "./MediaCorsProxy";
 
@@ -212,7 +213,8 @@ async function uploadToCache(
       headers: blob.type ? { "Content-Type": blob.type } : undefined,
       credentials: "omit",
     });
-    if (!res.ok) {
+    if (res.ok) getBlobInventory(proxyBase).markStored(sha256);
+    else {
       console.warn(
         `Blossom cache rejected ${sha256}: ${res.status} ${res.statusText}`,
       );
@@ -325,6 +327,7 @@ async function mirrorThroughCache(
       offer,
     );
   }
+  getBlobInventory(entry.proxyBase).markStored(sha256);
   // A fresh URL, so the browser doesn't reuse the failed response
   const ext = entry.ext ? `.${entry.ext}` : "";
   return new URL(`/${sha256}${ext}`, entry.proxyBase).toString();

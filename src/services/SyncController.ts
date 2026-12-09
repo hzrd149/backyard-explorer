@@ -8,6 +8,7 @@ import {
   isAutoPinEnabled,
 } from "./ConfigService";
 import { type MediaCacheStats, SyncMediaCache } from "./SyncMediaCache";
+import { getBlobInventory } from "./BlobInventory";
 import {
   emptySyncState,
   loadSyncConfig,
@@ -192,7 +193,17 @@ async function createMediaRunner(
   const base = await detectLocalBlossomProxy();
   if (!base) return undefined;
   log(`Caching media in the Blossom cache at ${base}.`);
-  return new SyncMediaCache(base, { log, pinUnhashed: isAutoPinEnabled() });
+  const inventory = getBlobInventory(base);
+  const filter = await inventory.load();
+  if (filter)
+    log(
+      `Skipping media already in the cache's inventory (${filter.count} blobs).`,
+    );
+  return new SyncMediaCache(base, {
+    log,
+    pinUnhashed: isAutoPinEnabled(),
+    inventory,
+  });
 }
 
 /** Run history, list members and the legacy last run, in the "sync" namespace */
