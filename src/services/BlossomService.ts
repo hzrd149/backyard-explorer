@@ -1,6 +1,10 @@
 import mime from "mime";
 import { getBlobPin } from "./BlobPins";
-import { registerPinCandidate, registerProxiedSource } from "./BlobRecovery";
+import {
+  registerPinCandidate,
+  registerProxiedSource,
+  setCacheUrlResolver,
+} from "./BlobRecovery";
 import { getBlossomProxyUrl, isAutoPinEnabled } from "./ConfigService";
 
 interface ParsedBud01Url {
@@ -330,3 +334,6 @@ export function transformBlossomUrl(
     ) ?? url
   );
 }
+
+// Media shown before its pin was looked up is switched to the cache with this
+setCacheUrlResolver((url) => transformBlossomUrl(url));

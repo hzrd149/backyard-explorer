@@ -1,9 +1,13 @@
 import { createSignal, type Signal } from "solid-js";
 import { createStore } from "solid-js/store";
 import {
+  type BlobPin,
   getBlobPin,
+  hashPinUrl,
+  loadBlobPin,
   normalizePinUrl,
   observeBlobPin,
+  onBlobPinFound,
   saveBlobPin,
 } from "./BlobPins";
 import { getBlobInventory } from "./BlobInventory";
@@ -225,8 +229,10 @@ async function uploadToCache(
 }
 
 /** Hashes the original bytes may match: the URL's pin, then its declared hashes */
-function acceptedHashes(entry: ProxiedSource): string[] {
-  const pin = getBlobPin(entry.source);
+function acceptedHashes(
+  entry: ProxiedSource,
+  pin: BlobPin | undefined,
+): string[] {
   return [...new Set([...(pin ? [pin.sha256] : []), ...entry.acceptedHashes])];
 }
 
@@ -254,8 +260,9 @@ async function recover(entry: ProxiedSource): Promise<string> {
   const blob = new Blob([data], {
     type: res.headers.get("Content-Type") ?? "",
   });
-  const pin = getBlobPin(entry.source);
-  const accepted = acceptedHashes(entry);
+  // Wait for the pin: trusting these bytes must not replace one not yet looked up
+  const pin = await loadBlobPin(entry.source);
+  const accepted = acceptedHashes(entry, pin);
   if (!accepted.includes(actual)) {
     keepUnverified(entry.source, blob);
     const offer: PinOffer = {
@@ -282,11 +289,10 @@ async function recover(entry: ProxiedSource): Promise<string> {
   return URL.createObjectURL(blob);
 }
 
-async function mirrorThroughCache(
-  entry: ProxiedSource,
-): Promise<string> {
+async function mirrorThroughCache(entry: ProxiedSource): Promise<string> {
   const host = hostOf(entry.source);
-  const sha256 = getBlobPin(entry.source)?.sha256 ?? entry.sha256;
+  const pin = await loadBlobPin(entry.source);
+  const sha256 = pin?.sha256 ?? entry.sha256;
   let res: Response;
   try {
     res = await fetch(
@@ -310,8 +316,8 @@ async function mirrorThroughCache(
         ? {
             url: entry.source,
             proxyBase: entry.proxyBase,
-            expected: acceptedHashes(entry),
-            changed: !!getBlobPin(entry.source),
+            expected: acceptedHashes(entry, pin),
+            changed: !!pin,
           }
         : undefined;
     if (offer && canAutoTrust(offer)) {
@@ -643,10 +649,7 @@ function runPinQueue(): void {
   }
 }
 
-async function autoPin(
-  url: string,
-  proxyBase: string,
-): Promise<void> {
+async function autoPin(url: string, proxyBase: string): Promise<void> {
   try {
     const fetched = await fetchAndHash(url, proxyBase);
     if (looksLikeErrorPage(fetched.type)) return;
@@ -654,7 +657,7 @@ async function autoPin(
       await uploadToCache(proxyBase, fetched.sha256, fetched.blob);
     }
     // The user may have accepted other bytes for it meanwhile
-    if (getBlobPin(url)) return;
+    if (await loadBlobPin(url)) return;
     await saveBlobPin(url, fetched.sha256);
   } catch (error) {
     console.debug(`Could not pin ${url}`, error);
@@ -676,7 +679,12 @@ function onMediaLoaded(event: Event): void {
   // Videos are pinned when played, not when their metadata loads
   if (event.type === "loadedmetadata") return;
   const key = normalizePinUrl(el.currentSrc || el.getAttribute("src") || "");
-  if (!key || pinAttempted.has(key)) return;
+  if (!key) return;
+  // Rendered before its pin was looked up: show the pinned bytes instead.
+  // Only for pins a lookup found, never one just saved for what is showing.
+  const urlHash = hashPinUrl(key);
+  if (!proxied && urlHash && pinsFound.has(urlHash) && showPinned(el)) return;
+  if (pinAttempted.has(key)) return;
   const proxyBase = pinCandidates.get(key);
   if (!proxyBase || getBlobPin(key)) return;
   pinAttempted.add(key);
@@ -685,12 +693,58 @@ function onMediaLoaded(event: Event): void {
   runPinQueue();
 }
 
+/** Rewrites a media URL to the cache; BlossomService provides it */
+let cacheUrlFor: (url: string) => string | null = () => null;
+
+/** Set how media URLs are rewritten to the cache (BlossomService does) */
+export function setCacheUrlResolver(resolve: (url: string) => string | null) {
+  cacheUrlFor = resolve;
+}
+
+/**
+ * Point a media element rendered from its original URL (because its pin
+ * wasn't known yet) at the cache by the pinned hash, where the bytes are
+ * verified. Returns whether it changed.
+ */
+function showPinned(el: HTMLImageElement | HTMLMediaElement): boolean {
+  if (recoveredFrom.has(el)) return false;
+  const src = el.getAttribute("src");
+  if (!src || sources.has(stripFragment(src))) return false;
+  const cached = cacheUrlFor(src);
+  if (!cached || cached === src) return false;
+  el.src = cached;
+  return true;
+}
+
+/** URL hashes whose pin a lookup found (rather than this tab saving it) */
+const pinsFound = new Set<string>();
+/** Pins found by lookups since the last sweep */
+const foundPins = new Set<string>();
+
+/** Switch media already on the page whose pin a lookup just found */
+function sweepFoundPins(): void {
+  const found = new Set(foundPins);
+  foundPins.clear();
+  for (const el of document.querySelectorAll<
+    HTMLImageElement | HTMLMediaElement
+  >("img[src], video[src], audio[src]")) {
+    const urlHash = hashPinUrl(el.getAttribute("src") ?? "");
+    if (urlHash && found.has(urlHash)) showPinned(el);
+  }
+}
+
 let installed = false;
 
 /** Listen for failed proxied media loads anywhere in the document */
 export function installBlobRecovery(): void {
   if (installed) return;
   installed = true;
+  // Lookups answer in batches: sweep the page once per batch
+  onBlobPinFound((pin) => {
+    pinsFound.add(pin.urlHash);
+    if (!foundPins.size) queueMicrotask(sweepFoundPins);
+    foundPins.add(pin.urlHash);
+  });
   // error, load and play don't bubble, so catch them on the way down
   document.addEventListener("error", onMediaError, true);
   document.addEventListener("load", onMediaLoaded, true);

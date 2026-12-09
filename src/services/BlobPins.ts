@@ -1,7 +1,7 @@
 import { untrack } from "solid-js";
 import { createStore } from "solid-js/store";
 import { hashPinUrl, normalizePinUrl } from "./PinUrls";
-import { initStorage, storageMap } from "./storage/StorageManager";
+import { pinStorage } from "./storage/StorageManager";
 
 /**
  * Trust-on-first-use pins for media whose URL can't be verified by hash.
@@ -16,8 +16,9 @@ import { initStorage, storageMap } from "./storage/StorageManager";
  * bytes. Storing the URL's hash rather than the URL gives fixed-size records
  * and keeps exported pins from listing where media came from. Pins live in the
  * "pins" storage namespace (IndexedDB, or a remote CVM KV server), keyed by
- * URL hash, and are mirrored in memory at startup so URL rewriting can stay synchronous. Each record maps
- * one-to-one onto a CSV row (see {@link BLOB_PIN_COLUMNS}).
+ * URL hash. They are never read in full: each URL's pin is looked up the first
+ * time the URL is seen, in batches (see KvLoader), and the answers are cached.
+ * Each record maps one-to-one onto a CSV row (see {@link BLOB_PIN_COLUMNS}).
  */
 
 export interface BlobPin {
@@ -35,13 +36,13 @@ export const BLOB_PIN_COLUMNS = [
 
 const HEX64 = /^[0-9a-f]{64}$/i;
 
-/** URL hash → pin */
-const [pins, setPins] = createStore<Record<string, BlobPin | undefined>>({});
-
 /** URL hash → sha256, in this browser or on the remote storage server */
-const stored = () => storageMap("pins");
+const stored = () => pinStorage();
 
-export { normalizePinUrl, hashPinUrl };
+/** URL hash → pin, or null when known to have none; absent until looked up */
+const [pins, setPins] = createStore<Record<string, BlobPin | null | undefined>>(
+  {},
+);
 
 /** A valid pin with lowercase hashes, or undefined */
 function toPin(urlHash: string, hash: string): BlobPin | undefined {
@@ -49,28 +50,71 @@ function toPin(urlHash: string, hash: string): BlobPin | undefined {
   return { urlHash: urlHash.toLowerCase(), sha256: hash.toLowerCase() };
 }
 
-/** Load every pin into memory. Call once before media URLs are rewritten. */
-export async function loadBlobPins(): Promise<void> {
-  try {
-    await initStorage();
-    for (const [urlHash, hash] of stored().entries()) {
-      const pin = typeof hash === "string" ? toPin(urlHash, hash) : undefined;
-      if (pin) setPins(pin.urlHash, pin);
-    }
-  } catch (error) {
-    console.warn("Failed to load blob pins", error);
+type PinListener = (pin: BlobPin) => void;
+const foundListeners = new Set<PinListener>();
+
+// Mirror what the loader learns, so lookups can be observed
+stored().onChange((urlHash, value, source) => {
+  if (value === undefined) {
+    setPins(urlHash, undefined);
+    return;
   }
+  const pin =
+    typeof value === "string" ? (toPin(urlHash, value) ?? null) : null;
+  setPins(urlHash, pin);
+  if (pin && source === "read")
+    for (const listener of foundListeners) listener(pin);
+});
+
+export { normalizePinUrl, hashPinUrl };
+
+/**
+ * Called when a lookup finds a pin (not when one is saved here). Returns the
+ * unsubscribe.
+ */
+export function onBlobPinFound(listener: PinListener): () => void {
+  foundListeners.add(listener);
+  return () => foundListeners.delete(listener);
 }
 
-/** The pin for a URL, if it has one */
+/** Look a URL hash up in the background unless it is known */
+function lookup(urlHash: string): BlobPin | null | undefined {
+  const known = pins[urlHash];
+  if (known === undefined) stored().request(urlHash);
+  return known;
+}
+
+/**
+ * The pin for a URL if it is known now. While the lookup is still running
+ * this is undefined, as for a URL without a pin: use {@link isBlobPinKnown}
+ * or {@link loadBlobPin} where the difference matters.
+ */
 export function getBlobPin(url: string): BlobPin | undefined {
   // Pinning the displayed URL must not trigger a new media request.
   return untrack(() => observeBlobPin(url));
 }
 
+/** The pin for a URL, reactively, starting its lookup if needed */
 export function observeBlobPin(url: string): BlobPin | undefined {
   const urlHash = hashPinUrl(url);
-  return urlHash ? pins[urlHash] : undefined;
+  return (urlHash && lookup(urlHash)) || undefined;
+}
+
+/** Whether a URL's lookup has finished, so a missing pin means it has none */
+export function isBlobPinKnown(url: string): boolean {
+  const urlHash = hashPinUrl(url);
+  return !urlHash || untrack(() => lookup(urlHash)) !== undefined;
+}
+
+/**
+ * The pin for a URL, waiting for its lookup. Rejects when the lookup fails,
+ * so a caller never mistakes "couldn't check" for "has no pin".
+ */
+export async function loadBlobPin(url: string): Promise<BlobPin | undefined> {
+  const urlHash = hashPinUrl(url);
+  if (!urlHash) return undefined;
+  const value = await stored().get(urlHash);
+  return typeof value === "string" ? toPin(urlHash, value) : undefined;
 }
 
 /**
@@ -86,7 +130,6 @@ export async function saveBlobPin(
   const pin = urlHash && toPin(urlHash, hash);
   if (!pin) return undefined;
   stored().set(pin.urlHash, pin.sha256);
-  setPins(pin.urlHash, pin);
   return pin;
 }
 
@@ -94,27 +137,30 @@ export async function removeBlobPin(url: string): Promise<void> {
   const urlHash = hashPinUrl(url);
   if (!urlHash) return;
   stored().delete(urlHash);
-  setPins(urlHash, undefined);
 }
 
 export async function clearBlobPins(): Promise<void> {
   stored().clear();
   await stored().flush();
-  setPins(Object.keys(pins), undefined);
 }
 
-/** Every pin, in no particular order */
-export function listBlobPins(): BlobPin[] {
-  return Object.values(pins)
-    .filter((pin): pin is BlobPin => !!pin)
-    .map((pin) => ({ ...pin }));
+/**
+ * Every pin, in no particular order. This reads the whole pins namespace, so
+ * it is for explicit exports, not for checking a URL.
+ */
+export async function listBlobPins(): Promise<BlobPin[]> {
+  const list: BlobPin[] = [];
+  for await (const [urlHash, hash] of stored().entries()) {
+    const pin = typeof hash === "string" ? toPin(urlHash, hash) : undefined;
+    if (pin) list.push(pin);
+  }
+  return list;
 }
 
 /** Trust many pins at once, e.g. from an import, all or none where the backend allows */
 export async function saveBlobPins(list: BlobPin[]): Promise<void> {
   if (!list.length) return;
   await stored().commit(list.map((pin) => [pin.urlHash, pin.sha256]));
-  for (const pin of list) setPins(pin.urlHash, pin);
 }
 
 const CSV_HEADER = BLOB_PIN_COLUMNS.join(",");

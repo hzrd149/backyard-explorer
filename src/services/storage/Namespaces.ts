@@ -12,6 +12,12 @@ export const STORAGE_GROUPS = [
 
 export type StorageGroup = (typeof STORAGE_GROUPS)[number];
 
+/**
+ * Groups read into memory: a few known keys before the app renders, or in
+ * full when first needed. "pins" is read a key at a time instead (KvLoader).
+ */
+export type MapGroup = Exclude<StorageGroup, "pins">;
+
 export const NAMESPACE_PREFIX = "backyard-explorer/";
 
 /** The namespace each group uses unless the user overrides it */

@@ -1,6 +1,6 @@
 import type { JsonValue } from "./KvBackend";
 import type { KvMap } from "./KvMap";
-import type { StorageGroup } from "./Namespaces";
+import type { MapGroup } from "./Namespaces";
 import {
   HISTORY_QUERIES_KEY,
   LEGACY_KEYS,
@@ -52,7 +52,7 @@ function put(map: KvMap, key: string, value: JsonValue, large = false): void {
  * config stays in localStorage. Returns whether anything ran.
  */
 export function migrateLegacyStorage(
-  maps: Record<StorageGroup, KvMap>,
+  maps: Record<MapGroup, KvMap>,
   storage: LegacyStorage,
 ): boolean {
   if (storage.getItem(LEGACY_MIGRATED_FLAG)) return false;

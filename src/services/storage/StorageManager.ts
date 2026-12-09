@@ -1,22 +1,35 @@
 import { createSignal } from "solid-js";
 import type { KvBackend } from "./KvBackend";
 import { KvMap } from "./KvMap";
+import { KvLoader } from "./KvLoader";
+import { LOCAL_WRITE_DELAY_MS, REMOTE_WRITE_DELAY_MS } from "./KvWriter";
 import { LocalKvBackend } from "./LocalKvBackend";
+import { STARTUP_KEYS, SYNC_CONFIG_KEY } from "./Keys";
 import type { CvmIdentity, CvmKvBackend, CvmSession } from "./CvmKvBackend";
 import {
   cleanOverrides,
   namespaceFor,
   STORAGE_GROUPS,
+  type MapGroup,
   type NamespaceOverrides,
   type StorageGroup,
 } from "./Namespaces";
-import { finishLegacyMigration, migrateLegacyStorage } from "./LegacyMigration";
+import {
+  finishLegacyMigration,
+  LEGACY_MIGRATED_FLAG,
+  migrateLegacyStorage,
+} from "./LegacyMigration";
 
 /**
  * Where the app's portable data lives: IndexedDB in this browser, or a remote
- * CVM KV server. The choice (and the remote's login) is kept in localStorage;
- * the data itself is loaded into a {@link KvMap} per namespace group before
- * the app renders.
+ * CVM KV server. The choice (and the remote's login) is kept in localStorage.
+ *
+ * Nothing scans a namespace before the app renders: the settings, history and
+ * sync config are read by key, one batched read per group. The rest of the
+ * sync data is read in full only once Sync is used ({@link loadStorageGroups}),
+ * and pins, which grow with every media URL trusted, are read a key at a time
+ * through a batching, caching {@link KvLoader}. Writes are gathered per group
+ * and sent in batches.
  */
 
 /** The CVM KV client, loaded only when a remote is used */
@@ -112,18 +125,66 @@ function openBackend(): Promise<KvBackend> {
   return backend;
 }
 
+const isRemote = active.type === "cvm";
+const writeOptions = {
+  delayMs: isRemote ? REMOTE_WRITE_DELAY_MS : LOCAL_WRITE_DELAY_MS,
+};
+
+function namespaceOf(group: StorageGroup) {
+  const name = namespaceFor(group, overridesOf(active));
+  return async () => (await openBackend()).namespace(name);
+}
+
+const MAP_GROUPS = STORAGE_GROUPS.filter(
+  (group): group is MapGroup => group !== "pins",
+);
+
 const maps = Object.fromEntries(
-  STORAGE_GROUPS.map((group) => [
+  MAP_GROUPS.map((group) => [
     group,
-    new KvMap(namespaceFor(group, overridesOf(active)), async () =>
-      (await openBackend()).namespace(namespaceFor(group, overridesOf(active))),
+    new KvMap(
+      namespaceFor(group, overridesOf(active)),
+      namespaceOf(group),
+      writeOptions,
     ),
   ]),
-) as Record<StorageGroup, KvMap>;
+) as Record<MapGroup, KvMap>;
 
-/** The in-memory copy of a namespace group; empty until {@link initStorage} */
-export function storageMap(group: StorageGroup): KvMap {
+const pins = new KvLoader(
+  namespaceFor("pins", overridesOf(active)),
+  namespaceOf("pins"),
+  {
+    ...writeOptions,
+    // IndexedDB answers at once; a remote read is worth waiting a moment for
+    // more keys to ask about in the same request
+    batchDelayMs: isRemote ? 50 : 5,
+  },
+);
+
+/** Everything that queues writes */
+const writers = (): (KvMap | KvLoader)[] => [
+  ...MAP_GROUPS.map((g) => maps[g]),
+  pins,
+];
+
+/**
+ * The in-memory copy of a namespace group. After {@link initStorage} the
+ * settings and history groups and the sync config are in memory; the rest of
+ * a group only after {@link loadStorageGroups}.
+ */
+export function storageMap(group: MapGroup): KvMap {
   return maps[group];
+}
+
+/** The pins group, read a key at a time */
+export function pinStorage(): KvLoader {
+  return pins;
+}
+
+/** Read whole groups into memory, once; for data used in full, like Sync's */
+export async function loadStorageGroups(groups: MapGroup[]): Promise<void> {
+  await initStorage();
+  await Promise.all(groups.map((group) => maps[group].ensureLoaded()));
 }
 
 const [status, setStatus] = createSignal<StorageStatus>({ state: "loading" });
@@ -136,21 +197,21 @@ export function activeBackendKind(): "local" | "cvm" {
 
 /** Changes waiting to be written, across every group */
 export function pendingWrites(): number {
-  return STORAGE_GROUPS.reduce((n, g) => n + maps[g].pendingWrites(), 0);
+  return writers().reduce((n, w) => n + w.pendingWrites(), 0);
 }
 
 /** The first group whose last write failed, and why */
 export function storageWriteError(): string | undefined {
-  for (const group of STORAGE_GROUPS) {
-    const error = maps[group].lastError();
-    if (error) return `${group}: ${error}`;
+  for (const writer of writers()) {
+    const error = writer.lastError();
+    if (error) return `${writer.name}: ${error}`;
   }
   return undefined;
 }
 
 /** Write every queued change now */
 export async function flushStorage(): Promise<void> {
-  await Promise.all(STORAGE_GROUPS.map((g) => maps[g].flush()));
+  await Promise.all(writers().map((w) => w.flush()));
 }
 
 let initialized: Promise<void> | undefined;
@@ -163,9 +224,19 @@ export function initStorage(): Promise<void> {
   initialized ??= (async () => {
     setStatus({ state: "loading" });
     await openBackend();
-    await Promise.all(STORAGE_GROUPS.map((g) => maps[g].load()));
+    await Promise.all([
+      maps.settings.loadKeys(STARTUP_KEYS.settings),
+      maps.history.loadKeys(STARTUP_KEYS.history),
+      maps.sync.loadKeys([SYNC_CONFIG_KEY], true),
+    ]);
     const storage = localStore();
-    if (active.type === "local" && storage) {
+    if (
+      active.type === "local" &&
+      storage &&
+      !storage.getItem(LEGACY_MIGRATED_FLAG)
+    ) {
+      // Moving old data in checks what each group holds; IndexedDB is cheap to read
+      await Promise.all(MAP_GROUPS.map((g) => maps[g].ensureLoaded()));
       if (migrateLegacyStorage(maps, storage)) {
         await flushStorage();
         finishLegacyMigration(storage);
@@ -242,21 +313,15 @@ export async function copyStorage(
   return copied;
 }
 
-/** How many entries each group holds on a backend */
-export async function countEntries(
+/**
+ * Whether a namespace holds anything, from one single-entry read rather than
+ * a count of all of it
+ */
+export function namespaceHasData(
   backend: KvBackend,
-  namespaces?: NamespaceOverrides,
-): Promise<Record<StorageGroup, number>> {
-  const counts = {} as Record<StorageGroup, number>;
-  for (const group of STORAGE_GROUPS) {
-    let n = 0;
-    for await (const _ of backend
-      .namespace(namespaceFor(group, namespaces))
-      .entries())
-      n++;
-    counts[group] = n;
-  }
-  return counts;
+  name: string,
+): Promise<boolean> {
+  return backend.namespace(name).hasEntries();
 }
 
 /** Connect and sign in to a server for the setup walkthrough */

@@ -21,27 +21,42 @@ export default function MediaSettings(props: {
   draft: SettingsDraft;
   setDraft: SetStoreFunction<SettingsDraft>;
 }) {
-  const [pinCount, setPinCount] = createSignal(listBlobPins().length);
   const [pinMessage, setPinMessage] = createSignal<string>();
+  const [exporting, setExporting] = createSignal(false);
   const [invalidTemplate, setInvalidTemplate] = createSignal(false);
 
-  const exportPins = () => {
-    const blob = new Blob([blobPinsToCsv(listBlobPins())], {
-      type: "text/csv",
-    });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `media-pins-${new Date().toISOString().slice(0, 10)}.csv`;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 0);
+  // Pins are never read in full except here, when asked to export them
+  const exportPins = async () => {
+    setExporting(true);
+    try {
+      const pins = await listBlobPins();
+      if (!pins.length) {
+        setPinMessage("There are no pins to export.");
+        return;
+      }
+      const blob = new Blob([blobPinsToCsv(pins)], { type: "text/csv" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `media-pins-${new Date().toISOString().slice(0, 10)}.csv`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+      setPinMessage(
+        `Exported ${pins.length} ${pins.length === 1 ? "pin" : "pins"}.`,
+      );
+    } catch (error) {
+      setPinMessage(
+        `Couldn't export pins: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    } finally {
+      setExporting(false);
+    }
   };
 
   const importPins = async (file: File) => {
     try {
       const { pins, skipped } = parseBlobPinsCsv(await file.text());
       await saveBlobPins(pins);
-      setPinCount(listBlobPins().length);
       const lines =
         skipped.length > 5
           ? `${skipped.slice(0, 5).join(", ")}, …`
@@ -63,8 +78,7 @@ export default function MediaSettings(props: {
     if (!confirm("Forget every media URL pinned to a hash?")) return;
     try {
       await clearBlobPins();
-      setPinCount(listBlobPins().length);
-      setPinMessage(undefined);
+      setPinMessage("Every pin was forgotten.");
     } catch (error) {
       setPinMessage(
         `Couldn't forget pins: ${error instanceof Error ? error.message : String(error)}`,
@@ -175,21 +189,19 @@ export default function MediaSettings(props: {
 
       <SettingsGroup
         title="Pinned media"
-        description={
-          <>
-            {pinCount()} pinned {pinCount() === 1 ? "URL" : "URLs"}. These
-            actions take effect immediately.
-          </>
-        }
+        description="Each URL's pin is looked up when the URL is shown, so the full list is only read to export it. These actions take effect immediately."
       >
         <div class="flex flex-wrap gap-3">
           <button
             type="button"
             class="btn"
-            disabled={pinCount() === 0}
-            onClick={exportPins}
+            disabled={exporting()}
+            onClick={() => void exportPins()}
             title="Download the pins as a CSV of URL hashes and file hashes"
           >
+            <Show when={exporting()}>
+              <span class="loading loading-spinner" />
+            </Show>
             Export CSV
           </button>
           <label
@@ -211,7 +223,6 @@ export default function MediaSettings(props: {
           <button
             type="button"
             class="btn btn-error btn-outline"
-            disabled={pinCount() === 0}
             onClick={forgetPins}
           >
             Forget all pins

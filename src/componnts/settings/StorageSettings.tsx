@@ -30,6 +30,7 @@ import {
   cleanOverrides,
   DEFAULT_NAMESPACES,
   GROUP_DESCRIPTIONS,
+  namespaceFor,
   STORAGE_GROUPS,
   type NamespaceOverrides,
   type StorageGroup,
@@ -37,9 +38,9 @@ import {
 import {
   activateRemote,
   connectRemote,
-  countEntries,
   deactivateRemote,
   isUsingLocalThisSession,
+  namespaceHasData,
   pendingWrites,
   remoteConfig,
   retryRemote,
@@ -336,7 +337,8 @@ function RemoteSetup() {
   const [error, setError] = createSignal<string>();
   const [overrides, setOverrides] = createStore<NamespaceOverrides>({});
   const [namespaceError, setNamespaceError] = createSignal<string>();
-  const [existing, setExisting] = createSignal<Record<StorageGroup, number>>();
+  /** The groups whose chosen namespace already holds data on the server */
+  const [existing, setExisting] = createSignal<StorageGroup[]>();
   const [copy, setCopy] = createSignal(true);
   const [mode, setMode] = createSignal<CopyMode>("merge");
   const [busy, setBusy] = createSignal(false);
@@ -397,7 +399,23 @@ function RemoteSetup() {
     setExisting(undefined);
   };
 
-  // Show what the chosen namespaces already hold, once the names settle
+  // Show which chosen namespaces already hold data, once the names settle.
+  // Each namespace is checked with a one-entry read, once per server.
+  const checked = new Map<string, Promise<boolean>>();
+  let checkedOn: CvmKvBackend | undefined;
+  const hasData = (backend: CvmKvBackend, name: string) => {
+    if (checkedOn !== backend) {
+      checked.clear();
+      checkedOn = backend;
+    }
+    let check = checked.get(name);
+    if (!check) {
+      check = namespaceHasData(backend, name);
+      check.catch(() => checked.delete(name));
+      checked.set(name, check);
+    }
+    return check;
+  };
   let countTimer: ReturnType<typeof setTimeout> | undefined;
   createEffect(
     on(
@@ -415,17 +433,21 @@ function RemoteSetup() {
         }
         if (!backend) return;
         countTimer = setTimeout(() => {
-          countEntries(backend, clean)
-            .then((counts) => remote() === backend && setExisting(counts))
+          Promise.all(
+            STORAGE_GROUPS.map((group) =>
+              hasData(backend, namespaceFor(group, clean)),
+            ),
+          )
+            .then((held) => {
+              if (remote() !== backend) return;
+              setExisting(STORAGE_GROUPS.filter((_, i) => held[i]));
+            })
             .catch(() => {});
         }, 500);
       },
     ),
   );
   onCleanup(() => clearTimeout(countTimer));
-
-  const existingTotal = () =>
-    Object.values(existing() ?? {}).reduce((a, b) => a + b, 0);
 
   const activate = async () => {
     const backend = remote();
@@ -624,11 +646,11 @@ function RemoteSetup() {
           >
             <p class="text-sm">
               <Show
-                when={existingTotal()}
+                when={existing()?.length}
                 fallback="These namespaces are empty on the server."
               >
-                These namespaces already hold {existingTotal()} entries on the
-                server.
+                These namespaces already hold data on the server:{" "}
+                {existing()!.join(", ")}.
               </Show>
             </p>
           </Show>

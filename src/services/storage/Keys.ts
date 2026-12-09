@@ -14,6 +14,21 @@ export const SETTINGS_TIMELINE_SPAN_KEY = "timeline-map-span";
 /** history: recent searches, newest first */
 export const HISTORY_QUERIES_KEY = "queries";
 
+/**
+ * Every key the settings and history groups hold. Only these are read before
+ * the app renders (one batched read per group, not a scan), so a new key in
+ * either group must be added here.
+ */
+export const STARTUP_KEYS = {
+  settings: [
+    SETTINGS_CONFIG_KEY,
+    SETTINGS_RESULT_FILTERS_KEY,
+    SETTINGS_TIMELINE_MAP_KEY,
+    SETTINGS_TIMELINE_SPAN_KEY,
+  ],
+  history: [HISTORY_QUERIES_KEY],
+} as const;
+
 /** sync: the sync sources and options (SyncAppConfig) */
 export const SYNC_CONFIG_KEY = "config";
 /** sync: summaries of recent sync runs (JobSummary[]) */

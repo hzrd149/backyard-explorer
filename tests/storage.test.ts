@@ -9,6 +9,7 @@ import type {
 } from "../src/services/storage/KvBackend";
 import { chunks, MAX_BATCH } from "../src/services/storage/KvBackend";
 import { KvMap } from "../src/services/storage/KvMap";
+import { KvLoader, LookupTimeoutError } from "../src/services/storage/KvLoader";
 import {
   cleanOverrides,
   DEFAULT_NAMESPACES,
@@ -25,6 +26,8 @@ class MemoryBackend implements KvBackend {
   readonly data = new Map<string, Map<string, JsonValue>>();
   readonly calls: string[] = [];
   fail = false;
+  /** Holds reads until it resolves */
+  delay: Promise<void> = Promise.resolve();
 
   ns(name: string): Map<string, JsonValue> {
     let map = this.data.get(name);
@@ -36,7 +39,18 @@ class MemoryBackend implements KvBackend {
     const backend = this;
     return {
       async *entries() {
+        backend.calls.push(`scan ${name}`);
         yield* backend.ns(name).entries();
+      },
+      async getMany(keys) {
+        backend.calls.push(`get ${name} ${keys.length}`);
+        if (backend.fail) throw new Error("offline");
+        await backend.delay;
+        return keys.map((key) => backend.ns(name).get(key));
+      },
+      async hasEntries() {
+        backend.calls.push(`has ${name}`);
+        return backend.ns(name).size > 0;
       },
       async setMany(entries) {
         backend.calls.push(`set ${name} ${entries.length}`);
@@ -178,6 +192,178 @@ describe("KvMap", () => {
   });
 });
 
+describe("KvMap partial loading", () => {
+  let backend: MemoryBackend;
+
+  beforeEach(() => {
+    backend = new MemoryBackend();
+  });
+
+  it("reads chosen keys in one request without scanning", async () => {
+    const data = backend.ns("test");
+    for (let i = 0; i < 50; i++) data.set(`k${i}`, i);
+    const map = new KvMap("test", async () => backend.namespace("test"));
+    await map.loadKeys(["k1", "k2", "absent"]);
+    expect(backend.calls).toEqual(["get test 3"]);
+    expect(map.get("k1")).toBe(1);
+    expect(map.has("absent")).toBe(false);
+    expect(map.isLoaded()).toBe(false);
+  });
+
+  it("reads a large value's parts in a second request", async () => {
+    const writer = new KvMap("test", async () => backend.namespace("test"));
+    const value = Array.from({ length: 2000 }, (_, i) => `item-${i}`);
+    writer.setLarge("big", value);
+    await writer.flush();
+    backend.calls.length = 0;
+    const map = new KvMap("test", async () => backend.namespace("test"));
+    await map.loadKeys(["big"], true);
+    expect(
+      backend.calls.map((c) => c.split(" ").slice(0, 2).join(" ")),
+    ).toEqual(["get test", "get test"]);
+    expect(map.getLarge("big")).toEqual(value);
+  });
+
+  it("keeps changes made before a full load", async () => {
+    backend.ns("test").set("a", 1);
+    backend.ns("test").set("b", 2);
+    const map = new KvMap("test", async () => backend.namespace("test"), {
+      delayMs: 10_000,
+    });
+    map.set("a", 10);
+    map.delete("b");
+    await map.ensureLoaded();
+    await map.ensureLoaded();
+    expect(backend.calls.filter((c) => c.startsWith("scan"))).toHaveLength(1);
+    expect(Object.fromEntries(map.entries())).toEqual({ a: 10 });
+  });
+});
+
+describe("KvLoader", () => {
+  let backend: MemoryBackend;
+  const ns = () => Promise.resolve(backend.namespace("pins"));
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    backend = new MemoryBackend();
+    backend.ns("pins").set("a", 1);
+    backend.ns("pins").set("b", 2);
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("gathers lookups made together into one read", async () => {
+    const loader = new KvLoader("pins", ns, { batchDelayMs: 20 });
+    const reads = Promise.all([
+      loader.get("a"),
+      loader.get("b"),
+      loader.get("a"),
+      loader.get("missing"),
+    ]);
+    loader.request("b");
+    await vi.advanceTimersByTimeAsync(20);
+    expect(await reads).toEqual([1, 2, 1, undefined]);
+    expect(backend.calls).toEqual(["get pins 3"]);
+    // Answers, absent ones too, are cached
+    expect(await loader.get("missing")).toBeUndefined();
+    expect(loader.peek("a")).toEqual({ state: "found", value: 1 });
+    expect(backend.calls).toHaveLength(1);
+  });
+
+  it("splits reads to the batch size and limits reads at once", async () => {
+    let release!: () => void;
+    backend.delay = new Promise((r) => (release = r));
+    const loader = new KvLoader("pins", ns, {
+      batchDelayMs: 0,
+      maxBatch: 2,
+      maxInFlight: 1,
+    });
+    const reads = ["a", "b", "c", "d", "e"].map((k) => loader.get(k));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(backend.calls).toEqual(["get pins 2"]);
+    release();
+    await Promise.all(reads);
+    expect(backend.calls).toEqual(["get pins 2", "get pins 2", "get pins 1"]);
+  });
+
+  it("fails lookups past the deadline but keeps a late answer", async () => {
+    let release!: () => void;
+    backend.delay = new Promise((r) => (release = r));
+    const loader = new KvLoader("pins", ns, {
+      batchDelayMs: 0,
+      timeoutMs: 1_000,
+      retryAfterMs: 60_000,
+    });
+    const read = loader.get("a");
+    const failed = expect(read).rejects.toBeInstanceOf(LookupTimeoutError);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await failed;
+    // A background lookup isn't retried straight after a failure
+    loader.request("a");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(backend.calls).toEqual(["get pins 1"]);
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(loader.peek("a")).toEqual({ state: "found", value: 1 });
+  });
+
+  it("forgets the least recently used answers", async () => {
+    for (const key of ["c", "d"]) backend.ns("pins").set(key, key);
+    const forgotten: string[] = [];
+    const loader = new KvLoader("pins", ns, { batchDelayMs: 0, cacheSize: 2 });
+    loader.onChange((key, value) => value === undefined && forgotten.push(key));
+    const load = (key: string) => {
+      const read = loader.get(key);
+      void vi.advanceTimersByTimeAsync(0);
+      return read;
+    };
+    await load("a");
+    await load("b");
+    loader.peek("a");
+    await load("c");
+    expect(forgotten).toEqual(["b"]);
+    expect(loader.peek("b")).toEqual({ state: "unknown" });
+    expect(loader.peek("a").state).toBe("found");
+  });
+
+  it("prefers writes to reads that were in flight", async () => {
+    let release!: () => void;
+    backend.delay = new Promise((r) => (release = r));
+    const loader = new KvLoader("pins", ns, { batchDelayMs: 0 });
+    const read = loader.get("a");
+    await vi.advanceTimersByTimeAsync(0);
+    loader.set("a", 99);
+    release();
+    expect(await read).toBe(99);
+    await loader.flush();
+    expect(backend.ns("pins").get("a")).toBe(99);
+  });
+
+  it("knows every key is absent after a clear", async () => {
+    const loader = new KvLoader("pins", ns, { batchDelayMs: 0 });
+    loader.clear();
+    expect(await loader.get("a")).toBeUndefined();
+    await loader.flush();
+    expect(backend.calls).toEqual(["clear pins"]);
+  });
+});
+
+describe("remote call limit", () => {
+  it("runs at most the limit of calls at once", async () => {
+    const { limitCalls } = await import("../src/services/storage/CvmKvBackend");
+    let active = 0;
+    let most = 0;
+    const call = limitCalls(async <T>() => {
+      active++;
+      most = Math.max(most, active);
+      await new Promise((r) => setTimeout(r, 5));
+      active--;
+      return undefined as T;
+    }, 3);
+    await Promise.all(Array.from({ length: 10 }, () => call("scan", {})));
+    expect(most).toBe(3);
+  });
+});
+
 describe("copying between backends", () => {
   it("copies every group, merging or replacing", async () => {
     vi.resetModules();
@@ -244,10 +430,10 @@ describe("local storage", () => {
       req.onerror = () => reject(req.error);
     });
 
-    const { initStorage, storageMap } =
+    const { initStorage, pinStorage } =
       await import("../src/services/storage/StorageManager");
     await initStorage();
-    expect(storageMap("pins").entries()).toEqual([[urlHash, HASH]]);
+    expect(await pinStorage().get(urlHash)).toBe(HASH);
   });
 
   it("moves localStorage data in once, keeping device settings", async () => {
@@ -317,6 +503,8 @@ describe("local storage", () => {
     vi.resetModules();
     const again = await import("../src/services/storage/StorageManager");
     await again.initStorage();
+    // Sync's groups are read only once Sync is used
+    await again.loadStorageGroups(["sync-cursors"]);
     const { loadSyncState } = await import("../src/services/SyncConfig");
     expect(loadSyncState()).toEqual({
       version: 1,
@@ -329,6 +517,31 @@ describe("local storage", () => {
       lookupProviders: ["nip50"],
       autoPinMedia: false,
     });
+  });
+});
+
+describe("startup reads", () => {
+  beforeEach(() => {
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    vi.resetModules();
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("reads only known keys before the app renders", async () => {
+    stubLocalStorage({ "kv-migrated-v1": "1" });
+    const getAll = vi.spyOn(IDBObjectStore.prototype, "getAll");
+    const { initStorage, loadStorageGroups, storageMap } =
+      await import("../src/services/storage/StorageManager");
+    await initStorage();
+    expect(getAll).not.toHaveBeenCalled();
+    expect(storageMap("sync").isLoaded()).toBe(false);
+
+    await loadStorageGroups(["sync", "sync-cursors"]);
+    expect(getAll).toHaveBeenCalledTimes(2);
+    expect(storageMap("sync").isLoaded()).toBe(true);
   });
 });
 

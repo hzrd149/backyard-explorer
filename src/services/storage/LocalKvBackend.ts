@@ -132,6 +132,26 @@ class LocalNamespace implements KvNamespace {
     for (const record of records) yield [record.key, record.value];
   }
 
+  async getMany(keys: readonly string[]) {
+    if (!keys.length) return [];
+    const db = await openDatabase();
+    const store = db.transaction(KV_STORE).objectStore(KV_STORE);
+    const records = await Promise.all(
+      keys.map((key) =>
+        request<KvRecord | undefined>(store.get([this.ns, key])),
+      ),
+    );
+    return records.map((record) => record?.value);
+  }
+
+  async hasEntries() {
+    const db = await openDatabase();
+    const count = await request(
+      db.transaction(KV_STORE).objectStore(KV_STORE).count(range(this.ns)),
+    );
+    return count > 0;
+  }
+
   async setMany(entries: readonly (readonly [string, JsonValue])[]) {
     if (!entries.length) return;
     // IndexedDB has no batch limit, but one transaction keeps the write atomic

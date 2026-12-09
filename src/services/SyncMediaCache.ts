@@ -15,7 +15,7 @@ import {
 } from "applesauce-core/helpers/url";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
-import { getBlobPin, normalizePinUrl, saveBlobPin } from "./BlobPins";
+import { loadBlobPin, normalizePinUrl, saveBlobPin } from "./BlobPins";
 import type { BlobInventory } from "./BlobInventory";
 import { fetchMediaBytes } from "./MediaCorsProxy";
 
@@ -33,12 +33,14 @@ type Fetch = (input: string | URL, init?: RequestInit) => Promise<Response>;
 
 /** Where pins are read and written; the app's media pins by default */
 export interface PinBook {
-  get(url: string): string | undefined;
+  /** The pinned hash; may reject when the pin can't be looked up */
+  get(url: string): string | undefined | Promise<string | undefined>;
   set(url: string, sha256: string): void | Promise<void>;
 }
 
 const blobPins: PinBook = {
-  get: (url) => getBlobPin(url)?.sha256,
+  // Lookups made while syncing are batched with each other (see KvLoader)
+  get: async (url) => (await loadBlobPin(url))?.sha256,
   set: async (url, hash) => {
     await saveBlobPin(url, hash);
   },
@@ -268,8 +270,7 @@ function isErrorPage(response: Response): boolean {
 class UnreadableError extends Error {}
 
 type CacheJob =
-  | { type: "blob"; reference: MutableReference }
-  | { type: "url"; url: string };
+  { type: "blob"; reference: MutableReference } | { type: "url"; url: string };
 
 export interface MediaCacheOptions {
   fetch?: Fetch;
@@ -433,8 +434,9 @@ export class SyncMediaCache {
   }
 
   async #cacheUrl(url: string): Promise<void> {
-    let hash = this.#pins.get(url);
+    let hash: string | undefined;
     try {
+      hash = await this.#pins.get(url);
       if (!hash) {
         const declared = hashFromUrl(url);
         if (!this.#pinUnhashed) {

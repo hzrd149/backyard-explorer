@@ -1,4 +1,9 @@
-import { createKv, type KvPage } from "@hzrd149/cvm-kv";
+import {
+  createKv,
+  type KvCall,
+  type KvHit,
+  type KvPage,
+} from "@hzrd149/cvm-kv";
 import type { KvConnection } from "@hzrd149/cvm-kv/nostr";
 import { PrivateKeySigner } from "@contextvm/sdk";
 import { bytesToHex } from "@noble/hashes/utils.js";
@@ -101,6 +106,30 @@ function isTimeout(error: unknown): boolean {
   return /timed out/i.test(error instanceof Error ? error.message : "");
 }
 
+/** The most calls one connection has waiting on the server at once */
+const MAX_CONCURRENT_CALLS = 4;
+
+/**
+ * A call that waits for a free slot, so however many namespaces read and
+ * write at once, the server and relay see at most `max` requests in flight
+ */
+export function limitCalls(call: KvCall, max = MAX_CONCURRENT_CALLS): KvCall {
+  let active = 0;
+  const waiting: (() => void)[] = [];
+  return async <T>(name: string, args: Record<string, unknown>) => {
+    if (active >= max) await new Promise<void>((go) => waiting.push(go));
+    else active++;
+    try {
+      return await call<T>(name, args);
+    } finally {
+      // Hand the slot straight to the next call, or free it
+      const next = waiting.shift();
+      if (next) next();
+      else active--;
+    }
+  };
+}
+
 /**
  * The most JSON a write call carries. Encrypted and wrapped, a request grows
  * about 1.5 times, and the transport refuses events over 128 KiB.
@@ -133,9 +162,61 @@ export function sizedBatches<T extends readonly [string, JsonValue]>(
 
 class CvmNamespace implements KvNamespace {
   private readonly kv;
+  /** The largest entry seen, which sizes later pages and batches */
+  private largest = MIN_ENTRY_BYTES;
+  /** Lowered when a read doesn't arrive, so later reads ask for less */
+  private ceiling = MAX_BATCH;
 
-  constructor(connection: KvConnection, name: string) {
-    this.kv = createKv(connection.call, name);
+  constructor(call: KvCall, name: string) {
+    this.kv = createKv(call, name);
+  }
+
+  private seen(key: string, value: JsonValue): void {
+    this.largest = Math.max(
+      this.largest,
+      jsonBytes(value) + key.length * 3 + 32,
+    );
+  }
+
+  /** How many entries one response should carry */
+  private pageSize(): number {
+    return Math.min(
+      this.ceiling,
+      Math.max(1, Math.floor(PAGE_BYTES / this.largest)),
+    );
+  }
+
+  /**
+   * Read keys in calls sized from the largest entry seen, so each encrypted
+   * response fits in one Nostr event; a call that never answers is asked
+   * again in smaller pieces.
+   */
+  async getMany(keys: readonly string[]) {
+    const found = new Map<string, JsonValue>();
+    let rest = [...new Set(keys)];
+    while (rest.length) {
+      const batch = rest.slice(0, this.pageSize());
+      let hits: KvHit[];
+      try {
+        hits = await this.kv.getMany(batch);
+      } catch (error) {
+        if (batch.length === 1 || !isTimeout(error)) throw error;
+        this.ceiling = Math.max(1, Math.floor(batch.length / 4));
+        continue;
+      }
+      rest = rest.slice(batch.length);
+      hits.forEach((hit, i) => {
+        if (!hit.found) return;
+        this.seen(batch[i], hit.value);
+        found.set(batch[i], hit.value);
+      });
+    }
+    return keys.map((key) => found.get(key));
+  }
+
+  async hasEntries() {
+    const page = await this.kv.scan({ limit: 1 });
+    return page.entries.length > 0;
   }
 
   /**
@@ -145,26 +226,23 @@ class CvmNamespace implements KvNamespace {
    */
   async *entries(): AsyncIterable<[string, JsonValue]> {
     let cursor: string | undefined;
-    let limit = FIRST_PAGE;
-    let largest = MIN_ENTRY_BYTES;
-    /** Lowered when a page doesn't arrive, so later pages stay smaller */
-    let ceiling = 500;
+    let limit = Math.min(FIRST_PAGE, this.pageSize());
     while (true) {
       let page: KvPage;
       try {
         page = await this.kv.scan({ cursor, limit });
       } catch (error) {
         if (limit === 1 || !isTimeout(error)) throw error;
-        limit = ceiling = Math.max(1, Math.floor(limit / 4));
+        limit = this.ceiling = Math.max(1, Math.floor(limit / 4));
         continue;
       }
       for (const { key, value } of page.entries) {
-        largest = Math.max(largest, jsonBytes(value) + key.length * 3 + 32);
+        this.seen(key, value);
         yield [key, value];
       }
       if (page.nextCursor === null) return;
       cursor = page.nextCursor;
-      limit = Math.min(ceiling, Math.max(1, Math.floor(PAGE_BYTES / largest)));
+      limit = this.pageSize();
     }
   }
 
@@ -186,11 +264,16 @@ export class CvmKvBackend implements KvBackend {
   readonly kind = "cvm";
 
   private readonly connection: KvConnection;
+  /** Every namespace's calls, sharing one limit on requests in flight */
+  private readonly call: KvCall;
+  /** One client per namespace, so each keeps what it learned about sizes */
+  private readonly namespaces = new Map<string, CvmNamespace>();
   /** The session as it is now, with the token the server last issued */
   readonly session: CvmSession;
 
   private constructor(connection: KvConnection, session: CvmSession) {
     this.connection = connection;
+    this.call = limitCalls(connection.call);
     this.session = session;
   }
 
@@ -252,7 +335,10 @@ export class CvmKvBackend implements KvBackend {
   }
 
   namespace(name: string): KvNamespace {
-    return new CvmNamespace(this.connection, name);
+    let ns = this.namespaces.get(name);
+    if (!ns)
+      this.namespaces.set(name, (ns = new CvmNamespace(this.call, name)));
+    return ns;
   }
 
   /** End the login on the server, so the saved token no longer works */

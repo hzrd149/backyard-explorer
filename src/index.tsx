@@ -41,17 +41,14 @@ async function start(): Promise<void> {
   // before the window.nostrdb polyfill
   const { detectLocalBlossomProxy, localRelays$ } =
     await import("./services/ConfigService");
-  const [, , { loadBlobPins }, { installBlobRecovery }, { default: App }] =
-    await Promise.all([
-      import("window.nostrdb.js"),
-      detectLocalBlossomProxy(),
-      import("./services/BlobPins"),
-      import("./services/BlobRecovery"),
-      import("./App.tsx"),
-    ]);
-
-  // Resolve the media URLs pinned to hashes before results can render
-  await loadBlobPins();
+  // Pins aren't loaded up front: each media URL's pin is looked up when the
+  // URL is first rendered (see BlobPins)
+  const [, , { installBlobRecovery }, { default: App }] = await Promise.all([
+    import("window.nostrdb.js"),
+    detectLocalBlossomProxy(),
+    import("./services/BlobRecovery"),
+    import("./App.tsx"),
+  ]);
 
   localRelays$.subscribe((localRelays) =>
     window.nostrdb.configure?.({ localRelays }),

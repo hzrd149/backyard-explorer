@@ -4,8 +4,16 @@ export type { JsonValue };
 
 /** One key-value namespace on a storage backend */
 export interface KvNamespace {
-  /** Every entry, in no particular order */
+  /**
+   * Every entry, in no particular order. On a remote server this reads the
+   * whole namespace: use it only for data that is needed in full, or for an
+   * explicit copy or export.
+   */
   entries(): AsyncIterable<[string, JsonValue]>;
+  /** The value of each key, undefined where the key is absent */
+  getMany(keys: readonly string[]): Promise<(JsonValue | undefined)[]>;
+  /** Whether the namespace holds anything, without reading it all */
+  hasEntries(): Promise<boolean>;
   /** Write entries; the backend splits them into batches it accepts */
   setMany(entries: readonly (readonly [string, JsonValue])[]): Promise<void>;
   deleteMany(keys: readonly string[]): Promise<void>;

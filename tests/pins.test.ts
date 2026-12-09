@@ -38,7 +38,7 @@ describe("blob pins", () => {
 
   it("stores the URL's hash, not the URL", async () => {
     await saveBlobPin(URL, HASH.toUpperCase());
-    expect(listBlobPins()).toEqual([{ urlHash: URL_HASH, sha256: HASH }]);
+    expect(await listBlobPins()).toEqual([{ urlHash: URL_HASH, sha256: HASH }]);
   });
 
   it("looks pins up by any spelling of the URL", async () => {
@@ -52,13 +52,15 @@ describe("blob pins", () => {
   it("replaces a URL's pin rather than keeping two", async () => {
     await saveBlobPin(URL, HASH);
     await saveBlobPin(URL, OTHER);
-    expect(listBlobPins()).toEqual([{ urlHash: URL_HASH, sha256: OTHER }]);
+    expect(await listBlobPins()).toEqual([
+      { urlHash: URL_HASH, sha256: OTHER },
+    ]);
   });
 
   it("rejects pins without a valid hash or URL", async () => {
     expect(await saveBlobPin(URL, "nope")).toBeUndefined();
     expect(await saveBlobPin("ftp://x/y", HASH)).toBeUndefined();
-    expect(listBlobPins()).toHaveLength(0);
+    expect(await listBlobPins()).toHaveLength(0);
   });
 
   it("stores exactly the CSV columns", async () => {
@@ -72,7 +74,7 @@ describe("blob pin CSV", () => {
 
   it("writes a header and one fixed-width row per pin", async () => {
     await saveBlobPin(URL, HASH);
-    const csv = blobPinsToCsv(listBlobPins());
+    const csv = blobPinsToCsv(await listBlobPins());
     expect(csv).toBe(`urlHash,sha256\r\n${URL_HASH},${HASH}\r\n`);
     expect(csv.split("\r\n")[1]).toHaveLength(129);
   });
@@ -80,15 +82,19 @@ describe("blob pin CSV", () => {
   it("round-trips through import", async () => {
     await saveBlobPin(URL, HASH);
     await saveBlobPin("https://example.com/dog.png", OTHER);
-    const csv = blobPinsToCsv(listBlobPins());
+    const csv = blobPinsToCsv(await listBlobPins());
     await clearBlobPins();
     const { pins, skipped } = parseBlobPinsCsv(csv);
     await saveBlobPins(pins);
     expect(skipped).toEqual([]);
     vi.resetModules();
     const reloaded = await import("../src/services/BlobPins");
-    expect(reloaded.listBlobPins()).toEqual([]);
-    await reloaded.loadBlobPins();
+    // Nothing is loaded up front: a pin is unknown until looked up
+    expect(reloaded.getBlobPin(URL)).toBeUndefined();
+    expect(reloaded.isBlobPinKnown(URL)).toBe(false);
+    expect((await reloaded.loadBlobPin(URL))?.sha256).toBe(HASH);
+    expect(reloaded.isBlobPinKnown(URL)).toBe(true);
+    await reloaded.loadBlobPin("https://example.com/dog.png");
     expect(reloaded.getBlobPin(URL)?.sha256).toBe(HASH);
     expect(reloaded.getBlobPin("https://example.com/dog.png")?.sha256).toBe(
       OTHER,
@@ -118,11 +124,10 @@ describe("blob pin CSV", () => {
       abort.mockRestore();
     }
     const original = [{ urlHash: URL_HASH, sha256: HASH }];
-    expect(listBlobPins()).toEqual(original);
+    expect(await listBlobPins()).toEqual(original);
     vi.resetModules();
     const reloaded = await import("../src/services/BlobPins");
-    await reloaded.loadBlobPins();
-    expect(reloaded.listBlobPins()).toEqual(original);
+    expect(await reloaded.listBlobPins()).toEqual(original);
   });
 
   it("skips invalid rows, ignores blank lines and lets the last row win", () => {

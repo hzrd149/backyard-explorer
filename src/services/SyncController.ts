@@ -36,7 +36,7 @@ import {
   SYNC_MEMBERS_PREFIX,
   type StoredMembers,
 } from "./storage/Keys";
-import { storageMap } from "./storage/StorageManager";
+import { loadStorageGroups, storageMap } from "./storage/StorageManager";
 import {
   encodeListPointer,
   findSource,
@@ -60,6 +60,12 @@ import type {
   SyncState,
   SyncTarget,
 } from "./SyncTypes";
+
+// Sync's run history, list members, cursors and results are used in full, so
+// they are read in full, but only once Sync is opened or starts on its own
+// (the app renders without them). The Sync screen shows its load screen
+// meanwhile.
+await loadStorageGroups(["sync", "sync-cursors", "sync-results"]);
 
 const LOCK_NAME = "backyard-sync";
 const MAX_LOG_LINES = 500;
