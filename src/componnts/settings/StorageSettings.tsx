@@ -8,10 +8,24 @@ import {
   type JSX,
 } from "solid-js";
 import { createStore, unwrap } from "solid-js/store";
-import { decodeProfilePointer, relaySet } from "applesauce-core/helpers";
+import {
+  decodeProfilePointer,
+  npubEncode,
+  relaySet,
+} from "applesauce-core/helpers";
 import { Field, SettingsGroup, ToggleField } from "./SettingsFields";
 import { ServerListInput } from "./ServerInputs";
-import type { CvmKvBackend } from "../../services/storage/CvmKvBackend";
+import type {
+  CvmIdentity,
+  CvmKvBackend,
+} from "../../services/storage/CvmKvBackend";
+import {
+  appNpub,
+  appNsec,
+  getOrCreateAppKey,
+  importAppKey,
+  regenerateAppKey,
+} from "../../services/storage/AppKey";
 import {
   cleanOverrides,
   DEFAULT_NAMESPACES,
@@ -149,6 +163,167 @@ function ErrorText(props: { children: JSX.Element }) {
   );
 }
 
+/** A titled row of read-only content and buttons (not a <label>, which would capture the buttons) */
+function InfoRow(props: {
+  title: string;
+  hint: string;
+  children: JSX.Element;
+}) {
+  return (
+    <div class="space-y-2">
+      <div class="font-semibold">{props.title}</div>
+      <div class="flex flex-wrap items-center gap-2">{props.children}</div>
+      <div class="text-sm text-base-content/60">{props.hint}</div>
+    </div>
+  );
+}
+
+/** A button that copies text and says so */
+function CopyButton(props: { text: string; label: string }) {
+  const [copied, setCopied] = createSignal(false);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(timer));
+  const copy = async () => {
+    await navigator.clipboard.writeText(props.text);
+    setCopied(true);
+    clearTimeout(timer);
+    timer = setTimeout(() => setCopied(false), 2000);
+  };
+  return (
+    <button type="button" class="btn" onClick={copy}>
+      {copied() ? "Copied" : props.label}
+    </button>
+  );
+}
+
+/**
+ * The key the app keeps in this browser: its npub to allow on the server,
+ * its nsec to back up, and (unless locked) replacing it
+ */
+function AppKeyPanel(props: { locked?: boolean }) {
+  const [key, setKey] = createSignal(getOrCreateAppKey());
+  const [reveal, setReveal] = createSignal(false);
+  const [importing, setImporting] = createSignal("");
+  const [error, setError] = createSignal<string>();
+
+  const useExisting = () => {
+    try {
+      setKey(importAppKey(importing()));
+      setImporting("");
+      setError(undefined);
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+
+  const regenerate = () => {
+    if (
+      !confirm(
+        "Replace this app's key? Data stored under the old key can only be reached with it, so back up its nsec first.",
+      )
+    )
+      return;
+    setKey(regenerateAppKey());
+    setReveal(false);
+  };
+
+  return (
+    <div class="space-y-4 rounded-box border border-base-300 p-4">
+      <InfoRow
+        title="This app's npub"
+        hint="The server's operator must allow this npub (ALLOW_PUBKEYS) before it can sign in."
+      >
+        <span class="min-w-0 flex-1 font-mono break-all">{appNpub(key())}</span>
+        <CopyButton text={appNpub(key())} label="Copy npub" />
+      </InfoRow>
+      <InfoRow
+        title="Secret key"
+        hint="Kept only in this browser. Back it up, or paste it into another browser to reach the same data there."
+      >
+        <Show
+          when={reveal()}
+          fallback={
+            <button type="button" class="btn" onClick={() => setReveal(true)}>
+              Show nsec
+            </button>
+          }
+        >
+          <span class="min-w-0 flex-1 font-mono break-all">
+            {appNsec(key())}
+          </span>
+          <CopyButton text={appNsec(key())} label="Copy nsec" />
+          <button type="button" class="btn" onClick={() => setReveal(false)}>
+            Hide
+          </button>
+        </Show>
+      </InfoRow>
+      <Show when={!props.locked}>
+        <Field label="Use an existing key" optional>
+          <div class="flex flex-wrap gap-2">
+            <input
+              type="password"
+              class="input input-bordered min-w-0 flex-1 font-mono"
+              placeholder="nsec1…"
+              autocomplete="off"
+              value={importing()}
+              onInput={(e) => setImporting(e.currentTarget.value)}
+              onKeyDown={(e) => e.key === "Enter" && useExisting()}
+            />
+            <button
+              type="button"
+              class="btn"
+              disabled={!importing().trim()}
+              onClick={useExisting}
+            >
+              Use this key
+            </button>
+          </div>
+        </Field>
+        <Show when={error()}>{(text) => <ErrorText>{text()}</ErrorText>}</Show>
+        <button type="button" class="btn" onClick={regenerate}>
+          Generate a new key
+        </button>
+      </Show>
+    </div>
+  );
+}
+
+function IdentityChoice(props: {
+  identity: CvmIdentity;
+  onChange: (identity: CvmIdentity) => void;
+  disabled?: boolean;
+}) {
+  const option = (identity: CvmIdentity, label: string, hint: string) => (
+    <label class="flex cursor-pointer items-start gap-3">
+      <input
+        type="radio"
+        class="radio mt-0.5"
+        checked={props.identity === identity}
+        disabled={props.disabled}
+        onChange={() => props.onChange(identity)}
+      />
+      <span class="space-y-1">
+        <span class="block font-semibold">{label}</span>
+        <span class="block text-sm text-base-content/60">{hint}</span>
+      </span>
+    </label>
+  );
+  return (
+    <div class="space-y-3" role="radiogroup" aria-label="Sign in with">
+      {option(
+        "signer",
+        "Your Nostr signer",
+        "Your own key signs one login event, never published. Every app you sign in to with it can share the data.",
+      )}
+      {option(
+        "app",
+        "A key kept by this app",
+        "The app generates its own npub and keeps its nsec in this browser, so no signer is needed and the data belongs to this app's key alone.",
+      )}
+    </div>
+  );
+}
+
 /** Connect to a server, sign in, choose namespaces and copy local data to it */
 function RemoteSetup() {
   const [server, setServer] = createSignal("");
@@ -157,6 +332,7 @@ function RemoteSetup() {
   const [finding, setFinding] = createSignal(false);
   const [connecting, setConnecting] = createSignal(false);
   const [remote, setRemote] = createSignal<CvmKvBackend>();
+  const [identity, setIdentity] = createSignal<CvmIdentity>("signer");
   const [error, setError] = createSignal<string>();
   const [overrides, setOverrides] = createStore<NamespaceOverrides>({});
   const [namespaceError, setNamespaceError] = createSignal<string>();
@@ -202,9 +378,11 @@ function RemoteSetup() {
       await remote()?.close();
       setRemote(undefined);
       setRemote(
-        await withSignerWidget(() =>
-          connectRemote(parsed.pubkey, serverRelays),
-        ),
+        identity() === "app"
+          ? await connectRemote(parsed.pubkey, serverRelays, "app")
+          : await withSignerWidget(() =>
+              connectRemote(parsed.pubkey, serverRelays, "signer"),
+            ),
       );
     } catch (e) {
       setError(`Couldn't sign in: ${errorText(e)}`);
@@ -359,8 +537,16 @@ function RemoteSetup() {
 
       <SettingsGroup
         title="2. Sign in"
-        description="Your Nostr signer signs one login event, never published, proving the data is yours. Namespaces on the server belong to your key alone."
+        description="Namespaces on the server belong to the key that signs in, and no one else can read them."
       >
+        <IdentityChoice
+          identity={identity()}
+          onChange={setIdentity}
+          disabled={!!remote() || connecting()}
+        />
+        <Show when={identity() === "app"}>
+          <AppKeyPanel locked={!!remote()} />
+        </Show>
         <Show
           when={remote()}
           fallback={
@@ -382,7 +568,7 @@ function RemoteSetup() {
               <p>
                 Signed in as{" "}
                 <span class="font-mono">
-                  {short(backend().session.userPubkey)}
+                  {short(npubEncode(backend().session.userPubkey))}
                 </span>
               </p>
               <button
@@ -528,13 +714,13 @@ function RemoteStatus(props: {
     setBusy(true);
     setError(undefined);
     try {
-      await withSignerWidget(() =>
+      const run = () =>
         deactivateRemote({
           copy: copy() ? mode() : null,
           logout: logout(),
           onProgress: setProgress,
-        }),
-      );
+        });
+      await (props.config.identity === "app" ? run() : withSignerWidget(run));
     } catch (e) {
       setError(`Couldn't stop using the server: ${errorText(e)}`);
       setBusy(false);
@@ -568,7 +754,14 @@ function RemoteStatus(props: {
           <dt class="text-base-content/70">Relays</dt>
           <dd class="break-all">{props.config.relays.join(", ")}</dd>
           <dt class="text-base-content/70">Signed in as</dt>
-          <dd class="font-mono break-all">{props.config.userPubkey}</dd>
+          <dd class="break-all">
+            <span class="font-mono">{npubEncode(props.config.userPubkey)}</span>
+            <span class="block text-base-content/70">
+              {props.config.identity === "app"
+                ? "This app's own key"
+                : "Your Nostr signer"}
+            </span>
+          </dd>
           <Show when={!skipped}>
             <dt class="text-base-content/70">Unsaved changes</dt>
             <dd>{pendingWrites() ? `${pendingWrites()} waiting` : "None"}</dd>
@@ -580,6 +773,15 @@ function RemoteStatus(props: {
           )}
         </Show>
       </SettingsGroup>
+
+      <Show when={props.config.identity === "app"}>
+        <SettingsGroup
+          title="This app's key"
+          description="The key this browser signs in to the server with. Without it the data on the server can't be reached, so keep a copy of the nsec."
+        >
+          <AppKeyPanel locked />
+        </SettingsGroup>
+      </Show>
 
       <SettingsGroup
         title="Namespaces"

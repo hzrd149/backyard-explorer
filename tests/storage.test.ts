@@ -331,3 +331,32 @@ describe("local storage", () => {
     });
   });
 });
+
+describe("app key", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("generates one key and keeps it", async () => {
+    const stored = stubLocalStorage();
+    const { getAppKey, getOrCreateAppKey, appNpub } =
+      await import("../src/services/storage/AppKey");
+    expect(getAppKey()).toBeUndefined();
+    const key = getOrCreateAppKey();
+    expect(key).toMatch(/^[0-9a-f]{64}$/);
+    expect(getOrCreateAppKey()).toBe(key);
+    expect(stored.get("storage-app-key")).toBe(key);
+    expect(appNpub(key)).toMatch(/^npub1/);
+  });
+
+  it("imports an nsec or hex key and rejects anything else", async () => {
+    stubLocalStorage();
+    const { importAppKey, appNsec, regenerateAppKey, getAppKey } =
+      await import("../src/services/storage/AppKey");
+    const hex = "1".repeat(64);
+    expect(importAppKey(hex)).toBe(hex);
+    const nsec = appNsec(hex);
+    expect(importAppKey(regenerateAppKey() && nsec)).toBe(hex);
+    expect(importAppKey(`nostr:${nsec}`)).toBe(hex);
+    expect(() => importAppKey("npub1nope")).toThrow("nsec");
+    expect(getAppKey()).toBe(hex);
+  });
+});

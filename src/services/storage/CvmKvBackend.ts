@@ -2,6 +2,7 @@ import { createKv, type KvPage } from "@hzrd149/cvm-kv";
 import type { KvConnection } from "@hzrd149/cvm-kv/nostr";
 import { PrivateKeySigner } from "@contextvm/sdk";
 import { bytesToHex } from "@noble/hashes/utils.js";
+import { getAppKey } from "./AppKey";
 import {
   chunks,
   jsonBytes,
@@ -23,11 +24,18 @@ export interface CvmSession {
   /** The server's hex pubkey */
   pubkey: string;
   relays: string[];
+  /**
+   * Who the namespaces belong to: the user's window.nostr signer, or the key
+   * the app keeps in this browser (see AppKey.ts). Absent means "signer".
+   */
+  identity?: CvmIdentity;
   /** The user's hex pubkey the namespaces belong to */
   userPubkey: string;
   /** Bearer token that resumes the login without a new signature */
   token?: string;
 }
+
+export type CvmIdentity = "signer" | "app";
 
 interface UserSigner {
   getPublicKey(): Promise<string>;
@@ -53,6 +61,21 @@ export function windowSigner(): UserSigner {
   if (!signer)
     throw new Error("Connect a Nostr signer to sign in to the storage server");
   return signer;
+}
+
+/** The app's own key, which must already exist */
+export function appSigner(): UserSigner {
+  const key = getAppKey();
+  if (!key)
+    throw new Error(
+      "This browser no longer has the app's key; sign in again from Settings",
+    );
+  return new PrivateKeySigner(key) as unknown as UserSigner;
+}
+
+/** The signer that proves an identity */
+export function signerFor(identity: CvmIdentity = "signer"): UserSigner {
+  return identity === "app" ? appSigner() : windowSigner();
 }
 
 function newSessionKey(): string {
@@ -178,7 +201,7 @@ export class CvmKvBackend implements KvBackend {
    */
   static async connect(
     session: Omit<CvmSession, "userPubkey"> & { userPubkey?: string },
-    getSigner: () => UserSigner = windowSigner,
+    getSigner: () => UserSigner = () => signerFor(session.identity),
   ): Promise<CvmKvBackend> {
     const { connect, InvalidTokenError } =
       await import("@hzrd149/cvm-kv/nostr");
@@ -209,13 +232,16 @@ export class CvmKvBackend implements KvBackend {
         const pubkey = await signer.getPublicKey();
         if (session.userPubkey && pubkey !== session.userPubkey)
           throw new Error(
-            "Your signer is a different key than the one this storage was set up with",
+            session.identity === "app"
+              ? "This app's key is a different one than the one this storage was set up with"
+              : "Your signer is a different key than the one this storage was set up with",
           );
         login = await connection.login(signer);
       }
       return new CvmKvBackend(connection, {
         pubkey: session.pubkey,
         relays: session.relays,
+        identity: session.identity ?? "signer",
         userPubkey: login.pubkey,
         token: login.token,
       });

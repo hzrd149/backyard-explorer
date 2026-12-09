@@ -2,7 +2,7 @@ import { createSignal } from "solid-js";
 import type { KvBackend } from "./KvBackend";
 import { KvMap } from "./KvMap";
 import { LocalKvBackend } from "./LocalKvBackend";
-import type { CvmKvBackend, CvmSession } from "./CvmKvBackend";
+import type { CvmIdentity, CvmKvBackend, CvmSession } from "./CvmKvBackend";
 import {
   cleanOverrides,
   namespaceFor,
@@ -263,9 +263,10 @@ export async function countEntries(
 export async function connectRemote(
   pubkey: string,
   relays: string[],
+  identity: CvmIdentity,
 ): Promise<CvmKvBackend> {
   const { CvmKvBackend } = await cvm();
-  return CvmKvBackend.connect({ pubkey, relays });
+  return CvmKvBackend.connect({ pubkey, relays, identity });
 }
 
 /**
