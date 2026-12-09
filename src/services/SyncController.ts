@@ -26,6 +26,16 @@ import {
   type SyncProgress,
 } from "./SyncEngine";
 import { configureSyncNostr } from "./SyncNostr";
+import type { JsonValue } from "./storage/KvBackend";
+import { KvMap } from "./storage/KvMap";
+import {
+  membersKey,
+  SYNC_HISTORY_KEY,
+  SYNC_LEGACY_LAST_RUN_KEY,
+  SYNC_MEMBERS_PREFIX,
+  type StoredMembers,
+} from "./storage/Keys";
+import { storageMap } from "./storage/StorageManager";
 import {
   encodeListPointer,
   findSource,
@@ -50,11 +60,6 @@ import type {
   SyncTarget,
 } from "./SyncTypes";
 
-/** Stored before jobs, when one run's summary was kept; read once to migrate */
-const LEGACY_LAST_RUN_KEY = "sync-last-run";
-const HISTORY_KEY = "sync-history";
-const RESULTS_KEY = "sync-author-results";
-const MEMBERS_KEY = "sync-list-members";
 const LOCK_NAME = "backyard-sync";
 const MAX_LOG_LINES = 500;
 /** Finished jobs kept in the history */
@@ -190,21 +195,61 @@ async function createMediaRunner(
   return new SyncMediaCache(base, { log, pinUnhashed: isAutoPinEnabled() });
 }
 
-function readJson<T>(key: string): T | null {
+/** Run history, list members and the legacy last run, in the "sync" namespace */
+const syncData = () => storageMap("sync");
+
+function warnUnstored(what: string, cause: unknown): void {
+  console.warn(`Couldn't store ${what}`, cause);
+}
+
+function writeHistory(history: JobSummary[]): void {
   try {
-    const stored = localStorage.getItem(key);
-    return stored ? (JSON.parse(stored) as T) : null;
-  } catch {
-    return null;
+    syncData().setLarge(SYNC_HISTORY_KEY, history as unknown as JsonValue);
+    // Run history replaces the single run older versions kept
+    syncData().deleteLarge(SYNC_LEGACY_LAST_RUN_KEY);
+  } catch (cause) {
+    warnUnstored("the sync history", cause);
   }
 }
 
-function writeJson(key: string, value: unknown): void {
+/** One key per author in the "sync-results" namespace */
+function writeAuthorResults(results: Record<string, AuthorRecord>): void {
+  storageMap("sync-results").replaceAll(
+    results as unknown as Record<string, JsonValue>,
+  );
+}
+
+function loadAuthorResults(): Record<string, AuthorRecord> | null {
+  const map = storageMap("sync-results");
+  if (!map.size) return null;
+  return Object.fromEntries(map.entries()) as unknown as Record<
+    string,
+    AuthorRecord
+  >;
+}
+
+function writeListMembers(key: string, pubkeys: string[] | null): void {
   try {
-    localStorage.setItem(key, JSON.stringify(value));
+    const value: StoredMembers = { source: key, pubkeys };
+    syncData().setLarge(membersKey(key), value as unknown as JsonValue);
   } catch (cause) {
-    console.warn(`Couldn't store ${key}`, cause);
+    warnUnstored(`the members of ${key}`, cause);
   }
+}
+
+function loadListMembers(): Record<string, string[] | null> {
+  const members: Record<string, string[] | null> = {};
+  const map = syncData();
+  for (const key of map.keys()) {
+    if (!key.startsWith(SYNC_MEMBERS_PREFIX) || KvMap.isPartKey(key)) continue;
+    const stored = map.getLarge<JsonValue>(key) as unknown as
+      StoredMembers | undefined;
+    if (stored && typeof stored.source === "string")
+      members[stored.source] = Array.isArray(stored.pubkeys)
+        ? stored.pubkeys
+        : null;
+  }
+  return members;
 }
 
 interface LegacyLastRun {
@@ -222,11 +267,14 @@ interface LegacyLastRun {
 
 /** History and results, migrating the single stored run of older versions */
 function loadHistory(): Pick<SyncStore, "history" | "authorResults"> {
-  const history = readJson<JobSummary[]>(HISTORY_KEY);
-  const authorResults = readJson<Record<string, AuthorRecord>>(RESULTS_KEY);
+  const history =
+    (syncData().getLarge(SYNC_HISTORY_KEY) as unknown as
+      JobSummary[] | undefined) ?? null;
+  const authorResults = loadAuthorResults();
   if (history && authorResults) return { history, authorResults };
 
-  const legacy = readJson<LegacyLastRun>(LEGACY_LAST_RUN_KEY);
+  const legacy = syncData().getLarge(SYNC_LEGACY_LAST_RUN_KEY) as unknown as
+    LegacyLastRun | undefined;
   if (!legacy)
     return { history: history ?? [], authorResults: authorResults ?? {} };
   return {
@@ -278,7 +326,7 @@ const [store, setStore] = createStore<SyncStore>({
   state: structuredClone(liveState),
   jobs: [],
   ...loadHistory(),
-  listMembers: readJson<Record<string, string[] | null>>(MEMBERS_KEY) ?? {},
+  listMembers: loadListMembers(),
   log: [],
   nextAutoSync: null,
   busyElsewhere: false,
@@ -540,7 +588,7 @@ async function runJob(
     });
     if (resultsDirty) {
       resultsDirty = false;
-      writeJson(RESULTS_KEY, unwrap(store.authorResults));
+      writeAuthorResults(unwrap(store.authorResults));
     }
   };
   const timer = setInterval(flush, FLUSH_MS);
@@ -552,9 +600,11 @@ async function runJob(
       case "list": {
         const key = sourceKey(progress.source);
         // A list that failed to load keeps the members it last had
-        if (progress.pubkeys || !store.listMembers[key])
+        if (progress.pubkeys || !store.listMembers[key]) {
           setStore("listMembers", key, progress.pubkeys ?? null);
-        return writeJson(MEMBERS_KEY, unwrap(store.listMembers));
+          writeListMembers(key, progress.pubkeys ?? null);
+        }
+        return;
       }
       case "plan":
         return updateJob(id, (job) => {
@@ -707,7 +757,7 @@ async function runJob(
         ),
       ),
     );
-    writeJson(RESULTS_KEY, unwrap(store.authorResults));
+    writeAuthorResults(unwrap(store.authorResults));
   }
 
   const job = store.jobs.find((j) => j.id === id);
@@ -727,7 +777,7 @@ async function runJob(
     media: job?.media && { ...job.media },
   };
   setStore("history", (history) => [summary, ...history].slice(0, MAX_HISTORY));
-  writeJson(HISTORY_KEY, unwrap(store.history));
+  writeHistory(unwrap(store.history));
   if (scope === "all") scheduleAutoSync();
 }
 

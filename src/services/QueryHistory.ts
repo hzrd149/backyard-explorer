@@ -1,40 +1,39 @@
-const STORAGE_KEY = "backyard-explorer:history";
+import { HISTORY_QUERIES_KEY } from "./storage/Keys";
+import { storageMap } from "./storage/StorageManager";
+
 const MAX_ENTRIES = 20;
+
+const stored = () => storageMap("history");
 
 /** Recent searches, newest first */
 export function getHistory(): string[] {
+  const queries = stored().get(HISTORY_QUERIES_KEY);
+  return Array.isArray(queries)
+    ? queries.filter((q): q is string => typeof q === "string")
+    : [];
+}
+
+function saveHistory(queries: string[]): string[] {
   try {
-    const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "[]");
-    return Array.isArray(stored)
-      ? stored.filter((q): q is string => typeof q === "string")
-      : [];
+    stored().set(HISTORY_QUERIES_KEY, queries);
   } catch {
-    return [];
+    // Too large to store; history is a convenience
   }
+  return queries;
 }
 
 /** Move a query to the front of the history */
 export function addToHistory(query: string): string[] {
   const trimmed = query.trim();
   if (!trimmed) return getHistory();
-  const next = [trimmed, ...getHistory().filter((q) => q !== trimmed)].slice(
-    0,
-    MAX_ENTRIES,
+  return saveHistory(
+    [trimmed, ...getHistory().filter((q) => q !== trimmed)].slice(
+      0,
+      MAX_ENTRIES,
+    ),
   );
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-  } catch {
-    // Storage full or disabled; history is a convenience
-  }
-  return next;
 }
 
 export function removeFromHistory(query: string): string[] {
-  const next = getHistory().filter((q) => q !== query);
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-  } catch {
-    // ignore
-  }
-  return next;
+  return saveHistory(getHistory().filter((q) => q !== query));
 }

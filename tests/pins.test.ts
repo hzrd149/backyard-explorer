@@ -13,6 +13,7 @@ import {
   saveBlobPin,
   saveBlobPins,
 } from "../src/services/BlobPins";
+import { flushStorage } from "../src/services/storage/StorageManager";
 
 const HASH = "f4153a3d388eda4688c9b05cf2e5d11ecbd8d0909ddc706470c62741764aabcd";
 const OTHER =
@@ -96,6 +97,8 @@ describe("blob pin CSV", () => {
 
   it("rejects an aborted import and preserves the previous pins after reload", async () => {
     await saveBlobPin(URL, HASH);
+    // Single pins are written in the background; make sure this one landed
+    await flushStorage();
     const put = IDBObjectStore.prototype.put;
     const abort = vi
       .spyOn(IDBObjectStore.prototype, "put")

@@ -7,6 +7,9 @@ import {
   parseListPointer,
   sourceKey,
 } from "./SyncPointers";
+import type { JsonValue } from "./storage/KvBackend";
+import { SYNC_CONFIG_KEY, type StoredCursor } from "./storage/Keys";
+import { storageMap } from "./storage/StorageManager";
 import type {
   ListSource,
   PubkeySource,
@@ -15,8 +18,6 @@ import type {
   SyncState,
 } from "./SyncTypes";
 
-const CONFIG_STORAGE_KEY = "sync-config";
-const STATE_STORAGE_KEY = "sync-state";
 export const MAX_SYNC_MONITORS = 2;
 
 export function defaultSyncConfig(): SyncAppConfig {
@@ -257,23 +258,17 @@ export function parseSyncState(value: unknown): SyncState {
   return { version: 1, cursors, lastSynced };
 }
 
-function readStorage<T>(
-  key: string,
-  parse: (value: unknown) => T,
-  fallback: () => T,
-): T {
-  try {
-    const stored = globalThis.localStorage?.getItem(key);
-    if (stored) return parse(JSON.parse(stored));
-  } catch (error) {
-    console.error(`Failed to load ${key} from localStorage:`, error);
-  }
-  return fallback();
-}
-
 /** The stored sync config, or the defaults */
 export function loadSyncConfig(): SyncAppConfig {
-  return readStorage(CONFIG_STORAGE_KEY, parseSyncConfig, defaultSyncConfig);
+  const stored = storageMap("sync").getLarge(SYNC_CONFIG_KEY);
+  if (stored !== undefined) {
+    try {
+      return parseSyncConfig(stored);
+    } catch (error) {
+      console.error("Failed to load the sync config:", error);
+    }
+  }
+  return defaultSyncConfig();
 }
 
 const syncConfigSubject = new BehaviorSubject(loadSyncConfig());
@@ -294,18 +289,45 @@ export function syncDestinations(localRelays: readonly string[]): string[] {
 /** Validates and stores the sync config; throws when it is invalid */
 export function saveSyncConfig(config: SyncAppConfig): SyncAppConfig {
   const parsed = parseSyncConfig(config);
-  localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(parsed));
+  storageMap("sync").setLarge(SYNC_CONFIG_KEY, parsed as unknown as JsonValue);
   syncConfigSubject.next(parsed);
   return parsed;
 }
 
+/** The stored cursors, one storage key per author */
 export function loadSyncState(): SyncState {
-  return readStorage(STATE_STORAGE_KEY, parseSyncState, emptySyncState);
+  const state: SyncState = { version: 1, cursors: {}, lastSynced: {} };
+  for (const [pubkey, value] of storageMap("sync-cursors").entries()) {
+    const stored = value as StoredCursor | null;
+    if (stored?.cursor !== undefined) state.cursors[pubkey] = stored.cursor;
+    if (stored?.lastSynced !== undefined)
+      state.lastSynced[pubkey] = stored.lastSynced;
+  }
+  try {
+    return parseSyncState(state);
+  } catch (error) {
+    console.error("Failed to load sync cursors:", error);
+    return emptySyncState();
+  }
 }
 
+/** Store the cursors, writing only the authors whose cursor changed */
 export function saveSyncState(state: SyncState): void {
-  localStorage.setItem(
-    STATE_STORAGE_KEY,
-    JSON.stringify(parseSyncState(state)),
-  );
+  const parsed = parseSyncState(state);
+  const map = storageMap("sync-cursors");
+  const pubkeys = new Set([
+    ...Object.keys(parsed.cursors),
+    ...Object.keys(parsed.lastSynced),
+  ]);
+  for (const pubkey of map.keys()) if (!pubkeys.has(pubkey)) map.delete(pubkey);
+  for (const pubkey of pubkeys) {
+    const value: StoredCursor = {
+      ...(pubkey in parsed.cursors && { cursor: parsed.cursors[pubkey] }),
+      ...(pubkey in parsed.lastSynced && {
+        lastSynced: parsed.lastSynced[pubkey],
+      }),
+    };
+    if (JSON.stringify(map.get(pubkey)) !== JSON.stringify(value))
+      map.set(pubkey, value as JsonValue);
+  }
 }

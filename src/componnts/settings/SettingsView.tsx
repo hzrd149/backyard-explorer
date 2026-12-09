@@ -23,6 +23,7 @@ import RelaySettings from "./RelaySettings";
 import MediaSettings from "./MediaSettings";
 import LookupSettings from "./LookupSettings";
 import SyncSettings from "./SyncSettings";
+import StorageSettings from "./StorageSettings";
 import {
   syncDraftFromConfig,
   syncConfigFromDraft,
@@ -77,6 +78,14 @@ const CATEGORIES: Category[] = [
     // Two arrows chasing each other
     icon: "M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15",
     component: SyncSettings,
+  },
+  {
+    id: "storage",
+    label: "Storage",
+    description: "Keeping your data on a remote CVM KV server",
+    // Cloud
+    icon: "M3 15a4 4 0 004 4h9a5 5 0 10-.1-9.999 5.002 5.002 0 10-9.78 2.096A4.001 4.001 0 003 15z",
+    component: StorageSettings,
   },
 ];
 

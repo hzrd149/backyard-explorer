@@ -26,8 +26,9 @@ import {
   tileResolution,
   type MapTile,
 } from "./MapTiles";
+import { SETTINGS_TIMELINE_MAP_KEY } from "./storage/Keys";
+import { storageMap } from "./storage/StorageManager";
 
-const SETTING_KEY = "timeline-map";
 /** Tiles kept once loaded, the oldest are dropped past this */
 const CACHE_TILES = 400;
 /** Rest between tiles so the relay can serve other requests */
@@ -39,21 +40,12 @@ const defaultTimelineMapEnabled = () =>
 
 /** Whether the timeline map is turned on: the saved choice, else on except on narrow screens */
 export function loadTimelineMapEnabled(): boolean {
-  try {
-    const stored = localStorage.getItem(SETTING_KEY);
-    if (stored === "on" || stored === "off") return stored === "on";
-  } catch {
-    // Storage is unavailable, fall back to the default
-  }
-  return defaultTimelineMapEnabled();
+  const stored = storageMap("settings").get(SETTINGS_TIMELINE_MAP_KEY);
+  return typeof stored === "boolean" ? stored : defaultTimelineMapEnabled();
 }
 
 export function saveTimelineMapEnabled(enabled: boolean) {
-  try {
-    localStorage.setItem(SETTING_KEY, enabled ? "on" : "off");
-  } catch {
-    // Not saved, it still applies until the page reloads
-  }
+  storageMap("settings").set(SETTINGS_TIMELINE_MAP_KEY, enabled);
 }
 
 /** Negentropy filters have no full text search, so those results can't be mapped */

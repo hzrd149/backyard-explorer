@@ -5,6 +5,9 @@
 import type { NostrEvent } from "applesauce-core/helpers";
 import { getThreadInfo } from "./ThreadService";
 import { KIND_NAMES } from "./QueryAssist";
+import type { JsonValue } from "./storage/KvBackend";
+import { SETTINGS_RESULT_FILTERS_KEY } from "./storage/Keys";
+import { storageMap } from "./storage/StorageManager";
 
 export interface ResultFilterSettings {
   /** Master switch, so the rules can be kept while showing everything */
@@ -224,21 +227,23 @@ export function kindFacets(events: NostrEvent[], max = 8): KindFacet[] {
 // ---------------------------------------------------------------------------
 // Persistence
 
-const STORAGE_KEY = "backyard-explorer:result-filters";
-
 export function loadFilterSettings(): ResultFilterSettings {
-  try {
-    const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}");
-    return { ...DEFAULT_FILTER_SETTINGS, ...stored };
-  } catch {
-    return { ...DEFAULT_FILTER_SETTINGS };
-  }
+  const stored = storageMap("settings").get(SETTINGS_RESULT_FILTERS_KEY);
+  return stored && typeof stored === "object" && !Array.isArray(stored)
+    ? {
+        ...DEFAULT_FILTER_SETTINGS,
+        ...(stored as Partial<ResultFilterSettings>),
+      }
+    : { ...DEFAULT_FILTER_SETTINGS };
 }
 
 export function saveFilterSettings(settings: ResultFilterSettings): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+    storageMap("settings").set(
+      SETTINGS_RESULT_FILTERS_KEY,
+      settings as unknown as JsonValue,
+    );
   } catch {
-    // Storage full or disabled; filters still apply for this session
+    // Not stored; filters still apply for this session
   }
 }

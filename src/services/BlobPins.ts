@@ -1,7 +1,7 @@
-import { sha256 } from "@noble/hashes/sha2.js";
-import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { untrack } from "solid-js";
 import { createStore } from "solid-js/store";
+import { hashPinUrl, normalizePinUrl } from "./PinUrls";
+import { initStorage, storageMap } from "./storage/StorageManager";
 
 /**
  * Trust-on-first-use pins for media whose URL can't be verified by hash.
@@ -14,9 +14,9 @@ import { createStore } from "solid-js/store";
  * A pin exists only for media that was downloaded, hashed and trusted at that
  * hash, so a record is just two hashes: of the normalized URL, and of the
  * bytes. Storing the URL's hash rather than the URL gives fixed-size records
- * and keeps exported pins from listing where media came from. Pins live in
- * IndexedDB, keyed by URL hash so a lookup is a single `get`, and are mirrored
- * in memory at startup so URL rewriting can stay synchronous. Each record maps
+ * and keeps exported pins from listing where media came from. Pins live in the
+ * "pins" storage namespace (IndexedDB, or a remote CVM KV server), keyed by
+ * URL hash, and are mirrored in memory at startup so URL rewriting can stay synchronous. Each record maps
  * one-to-one onto a CSV row (see {@link BLOB_PIN_COLUMNS}).
  */
 
@@ -33,40 +33,15 @@ export const BLOB_PIN_COLUMNS = [
   "sha256",
 ] as const satisfies readonly (keyof BlobPin)[];
 
-const DB_NAME = "backyard-explorer";
-/** 2: records are { urlHash, sha256 } instead of URLs with trust metadata */
-const DB_VERSION = 2;
-const STORE = "blob-pins";
-
 const HEX64 = /^[0-9a-f]{64}$/i;
 
 /** URL hash → pin */
 const [pins, setPins] = createStore<Record<string, BlobPin | undefined>>({});
-let database: Promise<IDBDatabase> | undefined;
 
-/**
- * The canonical form of a URL: parsed and re-serialized (lowercase host,
- * default port dropped) without the fragment. The query is kept, since signed
- * URLs and size variants serve different bytes.
- */
-export function normalizePinUrl(url: string): string | undefined {
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      return undefined;
-    }
-    parsed.hash = "";
-    return parsed.href;
-  } catch {
-    return undefined;
-  }
-}
+/** URL hash → sha256, in this browser or on the remote storage server */
+const stored = () => storageMap("pins");
 
-/** The key a URL is pinned under: the sha256 of its normalized form */
-export function hashPinUrl(url: string): string | undefined {
-  const normalized = normalizePinUrl(url);
-  return normalized && bytesToHex(sha256(utf8ToBytes(normalized)));
-}
+export { normalizePinUrl, hashPinUrl };
 
 /** A valid pin with lowercase hashes, or undefined */
 function toPin(urlHash: string, hash: string): BlobPin | undefined {
@@ -74,95 +49,12 @@ function toPin(urlHash: string, hash: string): BlobPin | undefined {
   return { urlHash: urlHash.toLowerCase(), sha256: hash.toLowerCase() };
 }
 
-function request<T>(req: IDBRequest<T>): Promise<T> {
-  return new Promise((resolve, reject) => {
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
-}
-
-/** Re-key version 1 records ({ url, sha256, trust, … }) by URL hash */
-function migrateFromV1(db: IDBDatabase, tx: IDBTransaction): void {
-  const read = tx.objectStore(STORE).getAll();
-  read.onsuccess = () => {
-    const old = read.result as { url?: string; sha256?: string }[];
-    db.deleteObjectStore(STORE);
-    const store = db.createObjectStore(STORE, { keyPath: "urlHash" });
-    for (const record of old) {
-      const urlHash = record.url && hashPinUrl(record.url);
-      const pin = urlHash && record.sha256 && toPin(urlHash, record.sha256);
-      if (pin) store.put(pin);
-    }
-  };
-}
-
-function openDatabase(): Promise<IDBDatabase> {
-  database ??= new Promise<IDBDatabase>((resolve, reject) => {
-    if (typeof indexedDB === "undefined")
-      throw new Error("IndexedDB is unavailable; pins cannot be stored");
-    let blocked = false;
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
-    req.onupgradeneeded = (event) => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(STORE)) {
-        db.createObjectStore(STORE, { keyPath: "urlHash" });
-      } else if (event.oldVersion < 2) {
-        migrateFromV1(db, req.transaction!);
-      }
-    };
-    req.onsuccess = () => {
-      const db = req.result;
-      if (blocked) {
-        db.close();
-        return;
-      }
-      db.onclose = () => {
-        database = undefined;
-      };
-      db.onversionchange = () => {
-        db.close();
-        database = undefined;
-      };
-      resolve(db);
-    };
-    req.onerror = () => reject(req.error);
-    req.onblocked = () => {
-      blocked = true;
-      reject(new Error("Close other Backyard Explorer tabs, then try again"));
-    };
-  }).catch((error) => {
-    database = undefined;
-    throw error;
-  });
-  return database;
-}
-
-async function write(run: (store: IDBObjectStore) => void): Promise<void> {
-  const db = await openDatabase();
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(STORE, "readwrite");
-    tx.oncomplete = () => resolve();
-    tx.onabort = () =>
-      reject(tx.error ?? new Error("Pin storage transaction was aborted"));
-    try {
-      run(tx.objectStore(STORE));
-    } catch (error) {
-      // A synchronous put failure must also roll back rows already queued.
-      tx.abort();
-      reject(error);
-    }
-  });
-}
-
 /** Load every pin into memory. Call once before media URLs are rewritten. */
 export async function loadBlobPins(): Promise<void> {
   try {
-    const db = await openDatabase();
-    const all = await request<BlobPin[]>(
-      db.transaction(STORE).objectStore(STORE).getAll(),
-    );
-    for (const record of all) {
-      const pin = toPin(record.urlHash, record.sha256);
+    await initStorage();
+    for (const [urlHash, hash] of stored().entries()) {
+      const pin = typeof hash === "string" ? toPin(urlHash, hash) : undefined;
       if (pin) setPins(pin.urlHash, pin);
     }
   } catch (error) {
@@ -182,7 +74,8 @@ export function observeBlobPin(url: string): BlobPin | undefined {
 }
 
 /**
- * Trust a URL at a hash, replacing any earlier pin for it once committed.
+ * Trust a URL at a hash, replacing any earlier pin for it. The pin applies at
+ * once and is written in the background (retried if the write fails).
  * Returns undefined for an invalid URL or hash.
  */
 export async function saveBlobPin(
@@ -192,7 +85,7 @@ export async function saveBlobPin(
   const urlHash = hashPinUrl(url);
   const pin = urlHash && toPin(urlHash, hash);
   if (!pin) return undefined;
-  await write((store) => store.put(pin));
+  stored().set(pin.urlHash, pin.sha256);
   setPins(pin.urlHash, pin);
   return pin;
 }
@@ -200,12 +93,13 @@ export async function saveBlobPin(
 export async function removeBlobPin(url: string): Promise<void> {
   const urlHash = hashPinUrl(url);
   if (!urlHash) return;
-  await write((store) => store.delete(urlHash));
+  stored().delete(urlHash);
   setPins(urlHash, undefined);
 }
 
 export async function clearBlobPins(): Promise<void> {
-  await write((store) => store.clear());
+  stored().clear();
+  await stored().flush();
   setPins(Object.keys(pins), undefined);
 }
 
@@ -216,12 +110,10 @@ export function listBlobPins(): BlobPin[] {
     .map((pin) => ({ ...pin }));
 }
 
-/** Trust many pins at once, e.g. from an import, in one IndexedDB transaction */
+/** Trust many pins at once, e.g. from an import, all or none where the backend allows */
 export async function saveBlobPins(list: BlobPin[]): Promise<void> {
   if (!list.length) return;
-  await write((store) => {
-    for (const pin of list) store.put(pin);
-  });
+  await stored().commit(list.map((pin) => [pin.urlHash, pin.sha256]));
   for (const pin of list) setPins(pin.urlHash, pin);
 }
 

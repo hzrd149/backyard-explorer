@@ -8,5 +8,6 @@ minimumReleaseAgeExclude:
   - applesauce-signers@7.3.0
   - electron-to-chromium@1.5.496
   - enhanced-resolve@5.27.1
+  - '@jsr/hzrd149__cvm-kv@0.1.0'
 overrides:
   esbuild@>=0.27.3 <0.28.1: ^0.28.1

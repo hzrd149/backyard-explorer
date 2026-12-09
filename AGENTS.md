@@ -8,6 +8,7 @@ Backyard Explorer is a SolidJS and TypeScript application for searching Nostr ev
 - `src/componnts/` contains UI components (retain this existing directory spelling). Its `events/` and `previews/` subdirectories render event cards and media.
 - `src/services/` contains query parsing, search, profile lookup, configuration, URL state, and media logic.
 - Load events and profiles through the shared store in `src/services/Nostr.ts`: casts (`getUser(pubkey).profile$`) → `eventStore` → local relays (`window.nostrdb`) → the event loader (relay hints, lookup relays). In components, subscribe with `use$` from `src/services/Reactive.ts`. Query `window.nostrdb` directly only for searches whose results must stay local.
+- Persist user data through `storageMap(group)` in `src/services/storage/StorageManager.ts`, not `localStorage`: each group is a namespace in IndexedDB or on a remote CVM KV server (`@hzrd149/cvm-kv`), loaded into memory before the app renders. Values are capped at 32 KiB (use `setLarge` for anything that can grow). Only device-specific settings (local relays, proxies) stay in `localStorage`.
 - `src/context/` holds shared Solid context; `src/index.css` defines application styles.
 - `public/` contains static assets. `dist/` is generated build output.
 - `.github/workflows/` contains GitHub Pages and nsite deployment workflows.

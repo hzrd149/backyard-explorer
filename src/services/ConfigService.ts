@@ -1,5 +1,8 @@
 import { BehaviorSubject, distinctUntilChanged, map } from "rxjs";
 import type { NostrDBConfig } from "window.nostrdb.js/dist/interface";
+import type { JsonValue } from "./storage/KvBackend";
+import { PORTABLE_CONFIG_FIELDS, SETTINGS_CONFIG_KEY } from "./storage/Keys";
+import { storageMap } from "./storage/StorageManager";
 
 const CONFIG_STORAGE_KEY = "nostrdb-config";
 const LOCAL_BLOSSOM_PROXY_URL = "http://localhost:24242";
@@ -64,31 +67,64 @@ export type Config = Partial<NostrDBConfig> & {
 
 let detectedBlossomProxy: string | undefined;
 
-/** Load configuration from localStorage merged with app defaults */
-export function loadConfig(): Config {
+type PortableField = (typeof PORTABLE_CONFIG_FIELDS)[number];
+
+function isPortable(field: string): field is PortableField {
+  return (PORTABLE_CONFIG_FIELDS as readonly string[]).includes(field);
+}
+
+/** A config's portable fields, and the ones that stay in this browser */
+function splitConfig(config: Config): [Config, Config] {
+  const portable: Record<string, unknown> = {};
+  const device: Record<string, unknown> = {};
+  for (const [field, value] of Object.entries(config)) {
+    if (value === undefined) continue;
+    (isPortable(field) ? portable : device)[field] = value;
+  }
+  return [portable as Config, device as Config];
+}
+
+/** The settings that stay in this browser: local relays and proxies */
+function loadDeviceConfig(): Config {
   try {
     const stored = globalThis.localStorage?.getItem(CONFIG_STORAGE_KEY);
-    if (stored) {
-      const parsed: Config = JSON.parse(stored);
-      return {
-        localRelays: parsed.localRelays ?? DEFAULT_LOCAL_RELAYS,
-        lookupProviders: parsed.lookupProviders ?? DEFAULT_LOOKUP_PROVIDERS,
-        ...parsed,
-      };
-    }
+    if (stored) return splitConfig(JSON.parse(stored))[1];
   } catch (error) {
     console.error("Failed to load config from localStorage:", error);
   }
+  return {};
+}
 
+/** The settings that follow the user, from the storage backend */
+function loadPortableConfig(): Config {
+  const stored = storageMap("settings").get(SETTINGS_CONFIG_KEY);
+  return stored && typeof stored === "object" && !Array.isArray(stored)
+    ? splitConfig(stored as Config)[0]
+    : {};
+}
+
+/**
+ * Load the configuration merged with app defaults: device settings from
+ * localStorage, the rest from the storage backend (once it has loaded)
+ */
+export function loadConfig(): Config {
+  const config = { ...loadPortableConfig(), ...loadDeviceConfig() };
   return {
-    localRelays: DEFAULT_LOCAL_RELAYS,
-    lookupProviders: DEFAULT_LOOKUP_PROVIDERS,
+    ...config,
+    localRelays: config.localRelays ?? DEFAULT_LOCAL_RELAYS,
+    lookupProviders: config.lookupProviders ?? DEFAULT_LOOKUP_PROVIDERS,
   };
 }
 
-/** Save configuration to localStorage */
+/** Save configuration: device settings to localStorage, the rest to the storage backend */
 export function saveConfig(config: Config): void {
-  localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(config));
+  const [portable, device] = splitConfig(config);
+  localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(device));
+  try {
+    storageMap("settings").set(SETTINGS_CONFIG_KEY, portable as JsonValue);
+  } catch (error) {
+    console.error("Failed to save settings:", error);
+  }
 }
 
 const configSubject = new BehaviorSubject<Config>(loadConfig());
@@ -130,6 +166,7 @@ export function updateConfig(updates: Config): void {
 
 export function resetConfig(): void {
   localStorage.removeItem(CONFIG_STORAGE_KEY);
+  storageMap("settings").delete(SETTINGS_CONFIG_KEY);
   applyConfig(loadConfig());
 }
 

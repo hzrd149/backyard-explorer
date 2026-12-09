@@ -1,0 +1,660 @@
+import {
+  createEffect,
+  createSignal,
+  For,
+  on,
+  onCleanup,
+  Show,
+  type JSX,
+} from "solid-js";
+import { createStore, unwrap } from "solid-js/store";
+import { decodeProfilePointer, relaySet } from "applesauce-core/helpers";
+import { Field, SettingsGroup, ToggleField } from "./SettingsFields";
+import { ServerListInput } from "./ServerInputs";
+import type { CvmKvBackend } from "../../services/storage/CvmKvBackend";
+import {
+  cleanOverrides,
+  DEFAULT_NAMESPACES,
+  GROUP_DESCRIPTIONS,
+  STORAGE_GROUPS,
+  type NamespaceOverrides,
+  type StorageGroup,
+} from "../../services/storage/Namespaces";
+import {
+  activateRemote,
+  connectRemote,
+  countEntries,
+  deactivateRemote,
+  isUsingLocalThisSession,
+  pendingWrites,
+  remoteConfig,
+  retryRemote,
+  storageWriteError,
+  updateNamespaces,
+  type CopyMode,
+  type CopyProgress,
+} from "../../services/storage/StorageManager";
+
+/** Matches CvmKvBackend's DEFAULT_CVM_RELAYS, without loading the CVM client */
+const DEFAULT_RELAYS = ["wss://relay.contextvm.org/"];
+const HEX64 = /^[0-9a-f]{64}$/i;
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function short(hex: string): string {
+  return `${hex.slice(0, 8)}…${hex.slice(-8)}`;
+}
+
+/** A hex pubkey, npub or nprofile, with the nprofile's relay hints */
+function parseServer(
+  input: string,
+): { pubkey: string; relays: string[] } | undefined {
+  const value = input.trim().replace(/^nostr:/, "");
+  if (HEX64.test(value)) return { pubkey: value.toLowerCase(), relays: [] };
+  const pointer = decodeProfilePointer(value);
+  return pointer
+    ? { pubkey: pointer.pubkey, relays: pointer.relays ?? [] }
+    : undefined;
+}
+
+/**
+ * Settings hides window.nostr.js's floating widget; show it while signing in,
+ * so a signer can be connected or asked to sign
+ */
+async function withSignerWidget<T>(run: () => Promise<T>): Promise<T> {
+  const widgets = [...document.body.children].filter(
+    (el): el is HTMLElement => el instanceof HTMLElement && !!el.shadowRoot,
+  );
+  const previous = widgets.map((el) => el.style.visibility);
+  widgets.forEach((el) => (el.style.visibility = ""));
+  try {
+    return await run();
+  } finally {
+    widgets.forEach((el, i) => (el.style.visibility = previous[i]));
+  }
+}
+
+function progressText(progress: CopyProgress | undefined): string {
+  return progress
+    ? `Copying ${progress.group}… ${progress.copied} entries so far`
+    : "";
+}
+
+function CopyModeChoice(props: {
+  mode: CopyMode;
+  onChange: (mode: CopyMode) => void;
+  target: string;
+}) {
+  const option = (mode: CopyMode, label: string, hint: string) => (
+    <label class="flex cursor-pointer items-start gap-3">
+      <input
+        type="radio"
+        class="radio mt-0.5"
+        checked={props.mode === mode}
+        onChange={() => props.onChange(mode)}
+      />
+      <span class="space-y-1">
+        <span class="block font-semibold">{label}</span>
+        <span class="block text-sm text-base-content/60">{hint}</span>
+      </span>
+    </label>
+  );
+  return (
+    <div class="space-y-3" role="radiogroup">
+      {option(
+        "merge",
+        "Merge",
+        `Keep what ${props.target} already holds; copied entries replace ones with the same key.`,
+      )}
+      {option(
+        "replace",
+        "Replace",
+        `Erase each namespace on ${props.target} first, so it ends up exactly like the source.`,
+      )}
+    </div>
+  );
+}
+
+/** Namespace names per group, the defaults shown as placeholders */
+function NamespaceFields(props: {
+  overrides: NamespaceOverrides;
+  onChange: (group: StorageGroup, value: string) => void;
+}) {
+  return (
+    <div class="space-y-4">
+      <For each={STORAGE_GROUPS}>
+        {(group) => (
+          <Field label={group} optional hint={GROUP_DESCRIPTIONS[group]}>
+            <input
+              type="text"
+              class="input input-bordered w-full font-mono"
+              placeholder={DEFAULT_NAMESPACES[group]}
+              value={props.overrides[group] ?? ""}
+              onInput={(e) => props.onChange(group, e.currentTarget.value)}
+            />
+          </Field>
+        )}
+      </For>
+    </div>
+  );
+}
+
+function ErrorText(props: { children: JSX.Element }) {
+  return (
+    <p class="text-sm text-error break-words" role="alert">
+      {props.children}
+    </p>
+  );
+}
+
+/** Connect to a server, sign in, choose namespaces and copy local data to it */
+function RemoteSetup() {
+  const [server, setServer] = createSignal("");
+  const [relays, setRelays] = createSignal<string[]>([]);
+  const [found, setFound] = createSignal<string[]>();
+  const [finding, setFinding] = createSignal(false);
+  const [connecting, setConnecting] = createSignal(false);
+  const [remote, setRemote] = createSignal<CvmKvBackend>();
+  const [error, setError] = createSignal<string>();
+  const [overrides, setOverrides] = createStore<NamespaceOverrides>({});
+  const [namespaceError, setNamespaceError] = createSignal<string>();
+  const [existing, setExisting] = createSignal<Record<StorageGroup, number>>();
+  const [copy, setCopy] = createSignal(true);
+  const [mode, setMode] = createSignal<CopyMode>("merge");
+  const [busy, setBusy] = createSignal(false);
+  const [progress, setProgress] = createSignal<CopyProgress>();
+
+  const usedRelays = () => (relays().length ? relays() : DEFAULT_RELAYS);
+
+  onCleanup(() => {
+    // Leaving settings without switching drops the trial connection
+    if (!busy()) void remote()?.close();
+  });
+
+  const find = async () => {
+    setFinding(true);
+    setError(undefined);
+    try {
+      setFound(
+        await (
+          await import("../../services/storage/CvmKvBackend")
+        ).discoverCvmServers(usedRelays()),
+      );
+    } catch (e) {
+      setError(`Couldn't search for servers: ${errorText(e)}`);
+    } finally {
+      setFinding(false);
+    }
+  };
+
+  const connect = async () => {
+    const parsed = parseServer(server());
+    if (!parsed) {
+      setError("Enter the server's hex pubkey, npub or nprofile");
+      return;
+    }
+    const serverRelays = relaySet(usedRelays(), parsed.relays);
+    setConnecting(true);
+    setError(undefined);
+    try {
+      await remote()?.close();
+      setRemote(undefined);
+      setRemote(
+        await withSignerWidget(() =>
+          connectRemote(parsed.pubkey, serverRelays),
+        ),
+      );
+    } catch (e) {
+      setError(`Couldn't sign in: ${errorText(e)}`);
+    } finally {
+      setConnecting(false);
+    }
+  };
+
+  const disconnect = async () => {
+    await remote()?.close();
+    setRemote(undefined);
+    setExisting(undefined);
+  };
+
+  // Show what the chosen namespaces already hold, once the names settle
+  let countTimer: ReturnType<typeof setTimeout> | undefined;
+  createEffect(
+    on(
+      () => [remote(), JSON.stringify(overrides)] as const,
+      ([backend]) => {
+        clearTimeout(countTimer);
+        setExisting(undefined);
+        let clean: NamespaceOverrides;
+        try {
+          clean = cleanOverrides(unwrap(overrides));
+          setNamespaceError(undefined);
+        } catch (e) {
+          setNamespaceError(errorText(e));
+          return;
+        }
+        if (!backend) return;
+        countTimer = setTimeout(() => {
+          countEntries(backend, clean)
+            .then((counts) => remote() === backend && setExisting(counts))
+            .catch(() => {});
+        }, 500);
+      },
+    ),
+  );
+  onCleanup(() => clearTimeout(countTimer));
+
+  const existingTotal = () =>
+    Object.values(existing() ?? {}).reduce((a, b) => a + b, 0);
+
+  const activate = async () => {
+    const backend = remote();
+    if (!backend) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      await activateRemote(
+        backend,
+        unwrap(overrides),
+        copy() ? mode() : null,
+        setProgress,
+      );
+    } catch (e) {
+      setError(`Couldn't switch to the server: ${errorText(e)}`);
+      setBusy(false);
+      setProgress(undefined);
+    }
+  };
+
+  return (
+    <>
+      <SettingsGroup
+        title="Remote storage"
+        description="Keep your settings, search history, sync sources, sync cursors and pinned media on a CVM KV server, a key-value store reached over Nostr. Every browser signed in with your key then shares them. Local relays and proxies always stay in this browser."
+      >
+        <p class="text-sm">
+          This browser stores everything in IndexedDB right now.
+        </p>
+      </SettingsGroup>
+
+      <SettingsGroup
+        title="1. Choose a server"
+        description="The relays the server listens on, and its public key."
+      >
+        <div class="space-y-2">
+          <div class="font-semibold">Relays</div>
+          <p class="text-sm text-base-content/70">
+            Where the server is reached. The default is used while the list is
+            empty.
+          </p>
+        </div>
+        <ServerListInput
+          kind="relay"
+          values={relays()}
+          onChange={setRelays}
+          defaults={DEFAULT_RELAYS}
+          placeholder="wss://relay.example.com"
+          label="Add a server relay"
+        />
+        <Field
+          label="Server"
+          hint="The server's hex pubkey, npub or nprofile. An nprofile's relays are added to the list above."
+        >
+          <input
+            type="text"
+            class="input input-bordered w-full font-mono"
+            placeholder="npub1… or nprofile1…"
+            value={server()}
+            disabled={!!remote()}
+            onInput={(e) => setServer(e.currentTarget.value)}
+          />
+        </Field>
+        <Show when={!remote()}>
+          <div class="flex flex-wrap gap-2">
+            <button
+              type="button"
+              class="btn"
+              disabled={finding()}
+              onClick={find}
+            >
+              <Show when={finding()}>
+                <span class="loading loading-spinner" />
+              </Show>
+              Find servers on these relays
+            </button>
+          </div>
+          <Show when={found()}>
+            {(list) => (
+              <Show
+                when={list().length}
+                fallback={
+                  <p class="text-sm text-base-content/70">
+                    No CVM KV servers announce themselves on these relays.
+                  </p>
+                }
+              >
+                <ul class="divide-y divide-base-300 rounded-box border border-base-300">
+                  <For each={list()}>
+                    {(pubkey) => (
+                      <li class="flex items-center justify-between gap-2 p-3">
+                        <span class="font-mono break-all">{pubkey}</span>
+                        <button
+                          type="button"
+                          class="btn"
+                          onClick={() => setServer(pubkey)}
+                        >
+                          Use
+                        </button>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </Show>
+            )}
+          </Show>
+        </Show>
+      </SettingsGroup>
+
+      <SettingsGroup
+        title="2. Sign in"
+        description="Your Nostr signer signs one login event, never published, proving the data is yours. Namespaces on the server belong to your key alone."
+      >
+        <Show
+          when={remote()}
+          fallback={
+            <button
+              type="button"
+              class="btn btn-primary"
+              disabled={connecting() || !server().trim()}
+              onClick={connect}
+            >
+              <Show when={connecting()}>
+                <span class="loading loading-spinner" />
+              </Show>
+              Connect and sign in
+            </button>
+          }
+        >
+          {(backend) => (
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <p>
+                Signed in as{" "}
+                <span class="font-mono">
+                  {short(backend().session.userPubkey)}
+                </span>
+              </p>
+              <button
+                type="button"
+                class="btn"
+                disabled={busy()}
+                onClick={disconnect}
+              >
+                Use another server
+              </button>
+            </div>
+          )}
+        </Show>
+        <Show when={error()}>{(text) => <ErrorText>{text()}</ErrorText>}</Show>
+      </SettingsGroup>
+
+      <Show when={remote()}>
+        <SettingsGroup
+          title="3. Namespaces"
+          description="Each kind of data goes into its own namespace. The defaults suit most people; change them to keep separate sets of data, such as one per device or profile."
+        >
+          <NamespaceFields
+            overrides={overrides}
+            onChange={(group, value) => setOverrides(group, value)}
+          />
+          <button
+            type="button"
+            class="btn"
+            onClick={() =>
+              setOverrides(
+                Object.fromEntries(STORAGE_GROUPS.map((g) => [g, undefined])),
+              )
+            }
+          >
+            Use the default namespaces
+          </button>
+          <Show when={namespaceError()}>
+            {(text) => <ErrorText>{text()}</ErrorText>}
+          </Show>
+        </SettingsGroup>
+
+        <SettingsGroup
+          title="4. Move your data"
+          description="Switching reloads the app with the server's data."
+        >
+          <Show
+            when={existing()}
+            fallback={
+              <p class="text-sm text-base-content/70">
+                Checking what the server holds…
+              </p>
+            }
+          >
+            <p class="text-sm">
+              <Show
+                when={existingTotal()}
+                fallback="These namespaces are empty on the server."
+              >
+                These namespaces already hold {existingTotal()} entries on the
+                server.
+              </Show>
+            </p>
+          </Show>
+          <ToggleField
+            label="Copy this browser's data to the server"
+            checked={copy()}
+            onChange={setCopy}
+          >
+            Your data in this browser is kept either way, and used again if you
+            stop using the server.
+          </ToggleField>
+          <Show when={copy()}>
+            <CopyModeChoice
+              mode={mode()}
+              onChange={setMode}
+              target="the server"
+            />
+          </Show>
+          <button
+            type="button"
+            class="btn btn-primary"
+            disabled={busy() || !!namespaceError()}
+            onClick={activate}
+          >
+            <Show when={busy()}>
+              <span class="loading loading-spinner" />
+            </Show>
+            Switch to remote storage
+          </button>
+          <Show when={busy() && progress()}>
+            <p class="text-sm" role="status">
+              {progressText(progress())}
+            </p>
+          </Show>
+        </SettingsGroup>
+      </Show>
+    </>
+  );
+}
+
+/** The server in use: its status, namespaces, and leaving it */
+function RemoteStatus(props: {
+  config: NonNullable<ReturnType<typeof remoteConfig>>;
+}) {
+  const skipped = isUsingLocalThisSession();
+  const [overrides, setOverrides] = createStore<NamespaceOverrides>({
+    ...props.config.namespaces,
+  });
+  const [namespaceError, setNamespaceError] = createSignal<string>();
+  const [copy, setCopy] = createSignal(true);
+  const [mode, setMode] = createSignal<CopyMode>("replace");
+  const [logout, setLogout] = createSignal(false);
+  const [busy, setBusy] = createSignal(false);
+  const [progress, setProgress] = createSignal<CopyProgress>();
+  const [error, setError] = createSignal<string>();
+
+  const changedNamespaces = () => {
+    try {
+      const clean = cleanOverrides(unwrap(overrides));
+      return JSON.stringify(clean) !== JSON.stringify(props.config.namespaces);
+    } catch {
+      return false;
+    }
+  };
+
+  const saveNamespaces = async () => {
+    try {
+      const clean = cleanOverrides(unwrap(overrides));
+      setNamespaceError(undefined);
+      if (
+        !confirm(
+          "Reload using these namespaces? Data in the old namespaces stays on the server but isn't copied.",
+        )
+      )
+        return;
+      await updateNamespaces(clean);
+    } catch (e) {
+      setNamespaceError(errorText(e));
+    }
+  };
+
+  const leave = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await withSignerWidget(() =>
+        deactivateRemote({
+          copy: copy() ? mode() : null,
+          logout: logout(),
+          onProgress: setProgress,
+        }),
+      );
+    } catch (e) {
+      setError(`Couldn't stop using the server: ${errorText(e)}`);
+      setBusy(false);
+      setProgress(undefined);
+    }
+  };
+
+  return (
+    <>
+      <SettingsGroup
+        title="Remote storage"
+        description="Your settings, search history, sync sources, sync cursors and pinned media are on a CVM KV server. Local relays and proxies stay in this browser."
+      >
+        <Show when={skipped}>
+          <div role="alert" class="alert alert-warning">
+            <div class="space-y-2">
+              <p>
+                The server couldn't be reached when this tab loaded, so it is
+                using this browser's data until it is closed. Changes made now
+                stay in this browser.
+              </p>
+              <button type="button" class="btn" onClick={retryRemote}>
+                Try the server again
+              </button>
+            </div>
+          </div>
+        </Show>
+        <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
+          <dt class="text-base-content/70">Server</dt>
+          <dd class="font-mono break-all">{props.config.pubkey}</dd>
+          <dt class="text-base-content/70">Relays</dt>
+          <dd class="break-all">{props.config.relays.join(", ")}</dd>
+          <dt class="text-base-content/70">Signed in as</dt>
+          <dd class="font-mono break-all">{props.config.userPubkey}</dd>
+          <Show when={!skipped}>
+            <dt class="text-base-content/70">Unsaved changes</dt>
+            <dd>{pendingWrites() ? `${pendingWrites()} waiting` : "None"}</dd>
+          </Show>
+        </dl>
+        <Show when={!skipped && storageWriteError()}>
+          {(text) => (
+            <ErrorText>Last write failed ({text()}); retrying.</ErrorText>
+          )}
+        </Show>
+      </SettingsGroup>
+
+      <SettingsGroup
+        title="Namespaces"
+        description="Changing a namespace reloads the app with whatever that namespace holds; nothing is copied."
+      >
+        <NamespaceFields
+          overrides={overrides}
+          onChange={(group, value) => setOverrides(group, value)}
+        />
+        <Show when={namespaceError()}>
+          {(text) => <ErrorText>{text()}</ErrorText>}
+        </Show>
+        <button
+          type="button"
+          class="btn"
+          disabled={!changedNamespaces()}
+          onClick={saveNamespaces}
+        >
+          Save namespaces and reload
+        </button>
+      </SettingsGroup>
+
+      <SettingsGroup
+        title="Stop using remote storage"
+        description="Go back to keeping everything in this browser. The server's data is left in place."
+      >
+        <ToggleField
+          label="Copy the server's data to this browser"
+          checked={copy()}
+          onChange={setCopy}
+        >
+          Otherwise this browser goes back to the data it held before.
+        </ToggleField>
+        <Show when={copy()}>
+          <CopyModeChoice
+            mode={mode()}
+            onChange={setMode}
+            target="this browser"
+          />
+        </Show>
+        <ToggleField
+          label="Sign out of the server"
+          checked={logout()}
+          onChange={setLogout}
+        >
+          End this browser's login, so it needs a new signature to connect
+          again.
+        </ToggleField>
+        <button
+          type="button"
+          class="btn btn-error btn-outline"
+          disabled={busy()}
+          onClick={leave}
+        >
+          <Show when={busy()}>
+            <span class="loading loading-spinner" />
+          </Show>
+          Stop using remote storage
+        </button>
+        <Show when={busy() && progress()}>
+          <p class="text-sm" role="status">
+            {progressText(progress())}
+          </p>
+        </Show>
+        <Show when={error()}>{(text) => <ErrorText>{text()}</ErrorText>}</Show>
+      </SettingsGroup>
+    </>
+  );
+}
+
+export default function StorageSettings() {
+  const config = remoteConfig();
+  return (
+    <Show when={config} fallback={<RemoteSetup />}>
+      {(c) => <RemoteStatus config={c()} />}
+    </Show>
+  );
+}

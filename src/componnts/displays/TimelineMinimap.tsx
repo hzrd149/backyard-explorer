@@ -13,6 +13,8 @@ import type { TimelineMap, TimelineMapState } from "../../services/TimelineMap";
 import { histogram, NOSTR_EPOCH } from "../../services/NegentropyProbe";
 import { tileLevel, viewData } from "../../services/MapTiles";
 import { formatDateTime } from "./format";
+import { SETTINGS_TIMELINE_SPAN_KEY } from "../../services/storage/Keys";
+import { storageMap } from "../../services/storage/StorageManager";
 
 interface TimelineMinimapProps {
   feed: TimelineFeed;
@@ -41,12 +43,11 @@ const YEAR = 365 * DAY;
 
 const MIN_SPAN = HOUR;
 const DEFAULT_SPAN = 30 * DAY;
-const SPAN_KEY = "timeline-map-span";
 
 type View = { from: number; to: number };
 
 function loadSpan(): number {
-  const span = Number(localStorage.getItem(SPAN_KEY));
+  const span = Number(storageMap("settings").get(SETTINGS_TIMELINE_SPAN_KEY));
   return Number.isFinite(span) && span >= MIN_SPAN ? span : DEFAULT_SPAN;
 }
 
@@ -184,7 +185,9 @@ export default function TimelineMinimap(props: TimelineMinimapProps) {
   );
   const span = () => view().to - view().from;
   // Remember the zoom for the next search
-  createEffect(on(span, (s) => localStorage.setItem(SPAN_KEY, String(s))));
+  createEffect(
+    on(span, (s) => storageMap("settings").set(SETTINGS_TIMELINE_SPAN_KEY, s)),
+  );
 
   // Ask for the tiles in view once the view settles
   let requestTimer: ReturnType<typeof setTimeout> | undefined;
