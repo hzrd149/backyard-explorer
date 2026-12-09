@@ -11,6 +11,8 @@ import {
   Show,
   untrack,
   lazy,
+  ErrorBoundary,
+  Suspense,
 } from "solid-js";
 import type { ProfilePointer } from "applesauce-core/helpers";
 import SearchBar from "./componnts/SearchBar";
@@ -38,6 +40,38 @@ import type { TimelineFeed } from "./services/TimelineFeed";
 
 // The sync dashboard brings its own relay pool, so it loads on first use
 const SyncDashboard = lazy(() => import("./componnts/sync/SyncDashboard"));
+
+function SyncLoadScreen(props: { back: () => void; failed?: boolean }) {
+  return (
+    <div
+      class="fixed inset-0 z-[60] flex flex-col bg-base-200"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="sync-loading-title"
+    >
+      <header class="flex h-16 shrink-0 items-center gap-2 border-b border-base-300 bg-base-100 px-2 sm:px-4">
+        <button type="button" class="btn btn-ghost" onClick={props.back}>
+          Back
+        </button>
+        <h1 id="sync-loading-title" class="text-lg font-semibold">
+          Sync
+        </h1>
+      </header>
+      <div class="mx-auto w-full max-w-6xl space-y-3 p-4 sm:p-6 lg:p-8">
+        <Show when={props.failed} fallback={<p role="status">Loading Sync…</p>}>
+          <p role="alert">Sync couldn’t load.</p>
+          <button
+            type="button"
+            class="btn"
+            onClick={() => window.location.reload()}
+          >
+            Reload page
+          </button>
+        </Show>
+      </div>
+    </div>
+  );
+}
 
 /** Warm selected relay monitors and start automatic sync if configured. */
 function startSyncServices() {
@@ -70,6 +104,7 @@ function App() {
   const settingsOpen = () => settings.section() !== undefined;
   const sync = useSyncRoute();
   const syncOpen = () => sync.section() !== undefined;
+  const closeSync = () => sync.backTo(undefined);
   /** A full-page view covers the search page */
   const coverOpen = () => settingsOpen() || syncOpen();
 
@@ -173,12 +208,21 @@ function App() {
         />
       </Show>
       <Show when={syncOpen() && !settingsOpen()}>
-        <SyncDashboard
-          section={sync.section() ?? ""}
-          open={sync.open}
-          backTo={sync.backTo}
-          openSettings={() => settings.open("sync")}
-        />
+        <ErrorBoundary
+          fallback={(error) => {
+            console.error("Failed to open Sync", error);
+            return <SyncLoadScreen back={closeSync} failed />;
+          }}
+        >
+          <Suspense fallback={<SyncLoadScreen back={closeSync} />}>
+            <SyncDashboard
+              section={sync.section() ?? ""}
+              open={sync.open}
+              backTo={sync.backTo}
+              openSettings={() => settings.open("sync")}
+            />
+          </Suspense>
+        </ErrorBoundary>
       </Show>
 
       <div
