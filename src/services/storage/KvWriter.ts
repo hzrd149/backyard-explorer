@@ -59,12 +59,20 @@ export class KvWriter {
   }
 
   set(key: string, value: JsonValue): void {
-    this.pending.set(key, value);
-    this.changed();
+    this.enqueue(key, value);
   }
 
   delete(key: string): void {
-    this.pending.set(key, undefined);
+    this.enqueue(key, undefined);
+  }
+
+  /**
+   * Queue a change behind every other one, so writes go out in the order they
+   * were last made: a large value's marker is written after its parts
+   */
+  private enqueue(key: string, value: JsonValue | undefined): void {
+    this.pending.delete(key);
+    this.pending.set(key, value);
     this.changed();
   }
 

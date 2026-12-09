@@ -397,6 +397,77 @@ describe("copying between backends", () => {
     expect([...remote.ns("my-pins").keys()]).toEqual([PUBKEY]);
   });
 
+  it("carries sync sources to a remote and keeps edits there", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.resetModules();
+      const { copyStorage } =
+        await import("../src/services/storage/StorageManager");
+      const { REMOTE_WRITE_DELAY_MS } =
+        await import("../src/services/storage/KvWriter");
+      const ns = DEFAULT_NAMESPACES.sync;
+      const sources = (n: number) =>
+        Array.from({ length: n }, (_, i) => ({
+          pubkey: i.toString(16).padStart(64, "0"),
+          label: `source ${i}`,
+        }));
+      const local = new MemoryBackend();
+      const remote = new MemoryBackend();
+      // The remote already holds an older, longer config
+      const stale = new KvMap("sync", async () => remote.namespace(ns));
+      stale.setLarge("config", { sources: sources(400) } as JsonValue);
+      await stale.flush();
+
+      const here = new KvMap("sync", async () => local.namespace(ns));
+      here.setLarge("config", { sources: sources(150) } as JsonValue);
+      await here.flush();
+      expect(local.ns(ns).has("config#0")).toBe(true);
+
+      await copyStorage({ backend: local }, { backend: remote }, "merge");
+
+      // Startup on the remote reads the config and its parts by key
+      const read = async () => {
+        const map = new KvMap("sync", async () => remote.namespace(ns));
+        await map.loadKeys(["config"], true);
+        return map;
+      };
+      const there = await read();
+      expect(there.getLarge("config")).toEqual({ sources: sources(150) });
+
+      // Edits there reach the remote after the write delay
+      there.setLarge("config", { sources: sources(10) } as JsonValue);
+      there.setLarge("config", { sources: sources(200) } as JsonValue);
+      remote.calls.length = 0;
+      await vi.advanceTimersByTimeAsync(REMOTE_WRITE_DELAY_MS);
+      expect(remote.calls.filter((c) => c.startsWith("set"))).toHaveLength(1);
+      expect((await read()).getLarge("config")).toEqual({
+        sources: sources(200),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("writes a large value's marker after its parts", async () => {
+    const backend = new MemoryBackend();
+    const order: string[] = [];
+    const ns = backend.namespace("sync");
+    const map = new KvMap("sync", async () => ({
+      ...ns,
+      async setMany(entries) {
+        order.push(...entries.map(([key]) => key));
+        await ns.setMany(entries);
+      },
+    }));
+    // A short value, then a long one before the first is written: the
+    // marker key was queued first, but must still go out last
+    map.setLarge("config", "short");
+    map.setLarge("config", "x".repeat(20_000));
+    await map.flush();
+    expect(order.at(-1)).toBe("config");
+    expect(map.getLarge("config")).toBe("x".repeat(20_000));
+  });
+
   it("splits batches to cvm-kv's limit", () => {
     expect(
       chunks(Array.from({ length: 300 }), MAX_BATCH).map((c) => c.length),
