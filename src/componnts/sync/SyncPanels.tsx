@@ -115,6 +115,8 @@ const PHASES = {
   resolving: "Loading lists…",
   syncing: "Syncing",
   finishing: "Finishing media caching…",
+  locking: "Checking cross-tab lock…",
+  preparing: "Checking media cache…",
   done: "",
 };
 

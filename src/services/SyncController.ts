@@ -1,4 +1,5 @@
 import type { SyncRelayStatus } from "applesauce-loaders/loaders";
+import { milestone, registerStatus } from "./Diagnostics";
 import type { NostrEvent } from "applesauce-core/helpers/event";
 import { createStore, produce, reconcile, unwrap } from "solid-js/store";
 import {
@@ -128,7 +129,8 @@ export interface SyncJob {
   full: boolean;
   running: boolean;
   stopping: boolean;
-  phase: "resolving" | "syncing" | "finishing" | "done";
+  phase:
+    "locking" | "preparing" | "resolving" | "syncing" | "finishing" | "done";
   outcome?: RunOutcome;
   error?: string;
   /** Authors in the job */
@@ -352,6 +354,33 @@ const [store, setStore] = createStore<SyncStore>({
 /** The reactive sync dashboard state */
 export const syncStore = store;
 
+registerStatus(() => [
+  {
+    process: "auto-sync",
+    stage: store.nextAutoSync
+      ? `Scheduled for ${new Date(store.nextAutoSync).toLocaleTimeString()}`
+      : !store.config.autoSyncMinutes
+        ? "Disabled"
+        : !store.config.sources.length
+          ? "Waiting for sources"
+          : "Waiting for sync to finish",
+  },
+  ...store.jobs
+    .filter((job) => job.running)
+    .map((job) => ({
+      process: "sync",
+      id: job.id,
+      stage: job.stopping
+        ? "stopping"
+        : job.phase === "syncing"
+          ? (job.current?.phase ?? "syncing")
+          : job.phase,
+      authorsFinished: `${job.done}/${job.authors}`,
+      imported: job.imported,
+      elapsedSeconds: Math.floor((Date.now() - job.startedAt) / 1000),
+    })),
+]);
+
 /** Running jobs' stop switches, by job id */
 const aborts = new Map<string, AbortController>();
 /** Authors being synced right now, and the job syncing each */
@@ -479,6 +508,7 @@ export async function startSync(options: StartOptions = {}): Promise<void> {
     return;
 
   const id = `${Date.now().toString(36)}-${++jobCount}`;
+  milestone("sync", `${id} · checking cross-tab lock · scope=${scope}`);
   setStore(
     "jobs",
     produce((jobs) => {
@@ -491,7 +521,7 @@ export async function startSync(options: StartOptions = {}): Promise<void> {
         full: !!options.full,
         running: true,
         stopping: false,
-        phase: "resolving",
+        phase: "locking",
         authors: 0,
         done: 0,
         relays: {},
@@ -514,6 +544,7 @@ export async function startSync(options: StartOptions = {}): Promise<void> {
     setStore("jobs", (jobs) => jobs.filter((job) => job.id !== id));
     setStore("busyElsewhere", true);
     log("Another tab is already syncing.");
+    milestone("sync", `${id} · skipped: cross-tab lock unavailable`);
     return;
   }
   try {
@@ -529,6 +560,7 @@ export function stopSync(id?: string): void {
     if (!job.running || job.stopping || (id && job.id !== id)) continue;
     updateJob(job.id, (j) => (j.stopping = true));
     log("Stopping…", job.id);
+    milestone("sync", `${job.id} · stop requested`);
     aborts.get(job.id)?.abort();
   }
 }
@@ -624,6 +656,7 @@ async function runJob(
         return;
       }
       case "plan":
+        milestone("sync", `${id} · syncing ${progress.authors.length} authors`);
         return updateJob(id, (job) => {
           job.phase = "syncing";
           job.authors = progress.authors.length;
@@ -690,11 +723,18 @@ async function runJob(
   let results: AuthorSyncResult[] = [];
   let error: string | undefined;
   try {
+    updateJob(id, (job) => (job.phase = "preparing"));
+    milestone("sync", `${id} · checking media cache`);
     media = await createMediaRunner(jobLog).catch((cause) => {
       jobLog(`Media caching unavailable: ${message(cause)}`);
       return undefined;
     });
     if (media) updateJob(id, (job) => (job.media = media!.progress()));
+    updateJob(id, (job) => (job.phase = "resolving"));
+    milestone(
+      "sync",
+      `${id} · resolving sources · media cache=${media ? "enabled" : "unavailable"}`,
+    );
     results = await syncAuthors(config, liveState, options.pubkeys ?? [], {
       full: options.full,
       signal,
@@ -718,6 +758,7 @@ async function runJob(
     if (media) {
       updateJob(id, (job) => (job.phase = "finishing"));
       jobLog("Waiting for media caching to finish…");
+      milestone("sync", `${id} · waiting for media caching to finish`);
       try {
         const stats = await media.drain();
         updateJob(id, (job) => (job.media = stats));
@@ -740,6 +781,11 @@ async function runJob(
 
   const outcome = outcomeOf(results, signal.aborted, error);
   const finishedAt = Date.now();
+  milestone(
+    "sync",
+    `${id} · ${outcome} · ${results.length} author results · ${imported} events imported · ${publishFailures} publish failures`,
+    outcome === "failed" ? "error" : outcome === "partial" ? "warn" : "log",
+  );
   updateJob(id, (job) => {
     job.current = undefined;
     job.running = false;
@@ -981,19 +1027,27 @@ let lastAutoAttempt = 0;
  * from the end of the last run. Does nothing when automatic sync is off.
  */
 export function scheduleAutoSync(): void {
+  const previous = store.nextAutoSync;
   if (autoTimer) clearTimeout(autoTimer);
   autoTimer = undefined;
   const minutes = store.config.autoSyncMinutes;
   if (!minutes || store.config.sources.length === 0) {
     setStore("nextAutoSync", null);
+    if (previous) milestone("sync", "Automatic sync no longer scheduled");
     return;
   }
   const lastAll = store.history.find((job) => job.scope === "all");
   const last = Math.max(lastAll?.finishedAt ?? 0, lastAutoAttempt);
   const due = Math.max(Date.now() + 5_000, last + minutes * 60_000);
   setStore("nextAutoSync", due);
+  if (due !== previous)
+    milestone(
+      "sync",
+      `Next automatic sync: ${new Date(due).toLocaleTimeString()}`,
+    );
   autoTimer = setTimeout(() => {
     autoTimer = undefined;
+    setStore("nextAutoSync", null);
     // A sync of everything that's still going reschedules when it ends
     if (runningJob()) return;
     lastAutoAttempt = Date.now();

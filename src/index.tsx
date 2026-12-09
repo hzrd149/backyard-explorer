@@ -2,8 +2,15 @@
 import { render } from "solid-js/web";
 import "./index.css";
 import {
+  bootStatus,
+  installDiagnostics,
+  registerStatus,
+} from "./services/Diagnostics";
+import {
   activeBackendKind,
   initStorage,
+  storageStatus,
+  pendingWrites,
 } from "./services/storage/StorageManager";
 import StorageGate, { StorageConnecting } from "./componnts/StorageGate";
 
@@ -16,10 +23,20 @@ const root = document.getElementById("root")!;
 };
 
 // The window.nostr signer may be needed to sign in to a remote storage server
-const signer = import("window.nostr.js");
+installDiagnostics();
+registerStatus(() => [
+  {
+    process: "storage",
+    stage: storageStatus().state,
+    backend: activeBackendKind(),
+    pendingWrites: pendingWrites(),
+  },
+]);
 
 async function start(): Promise<void> {
-  await signer;
+  bootStatus("Loading browser signer");
+  await import("window.nostr.js");
+  bootStatus(`Opening ${activeBackendKind()} storage and loading startup keys`);
   // A remote server can take a while to answer, or never does
   const connecting =
     activeBackendKind() === "cvm"
@@ -31,7 +48,7 @@ async function start(): Promise<void> {
     await initStorage();
   } catch (error) {
     connecting?.();
-    console.error("Couldn't load storage", error);
+    bootStatus("Storage failed to load; showing recovery options", "error");
     const dispose = render(() => <StorageGate error={error} />, root);
     window.addEventListener("pagehide", dispose, { once: true });
     return;
@@ -39,16 +56,19 @@ async function start(): Promise<void> {
 
   // ConfigService sets window.nostrdbConfig when it loads, so it must come
   // before the window.nostrdb polyfill
+  bootStatus("Loading configuration");
   const { detectLocalBlossomProxy, localRelays$ } =
     await import("./services/ConfigService");
   // Pins aren't loaded up front: each media URL's pin is looked up when the
   // URL is first rendered (see BlobPins)
-  const [, , { installBlobRecovery }, { default: App }] = await Promise.all([
-    import("window.nostrdb.js"),
-    detectLocalBlossomProxy(),
-    import("./services/BlobRecovery"),
-    import("./App.tsx"),
-  ]);
+  bootStatus("Initializing NostrDB, Blossom detection, and app modules");
+  const [, proxy, { installBlobRecovery }, { default: App }] =
+    await Promise.all([
+      import("window.nostrdb.js"),
+      detectLocalBlossomProxy(),
+      import("./services/BlobRecovery"),
+      import("./App.tsx"),
+    ]);
 
   localRelays$.subscribe((localRelays) =>
     window.nostrdb.configure?.({ localRelays }),
@@ -59,6 +79,14 @@ async function start(): Promise<void> {
 
   connecting?.();
   render(() => <App />, root);
+  bootStatus(
+    `Ready · storage=${activeBackendKind()} · Blossom cache=${proxy ? "available" : "unavailable"}`,
+  );
 }
 
-await start();
+try {
+  await start();
+} catch (error) {
+  bootStatus("Startup failed", "error");
+  throw error;
+}
