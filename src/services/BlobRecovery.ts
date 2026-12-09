@@ -368,6 +368,9 @@ function onMediaError(event: Event): void {
     return;
   }
 
+  // The cache couldn't serve it, with server hints or not
+  getBlobInventory(entry.proxyBase).record(entry.sha256, false);
+
   // Hold the error back from the component until recovery has had a go
   event.stopImmediatePropagation();
   const fragment = src.slice(stripFragment(src).length);
@@ -667,6 +670,9 @@ function onMediaLoaded(event: Event): void {
     return;
   }
   if (event.type !== "play") setStatus(el, "loaded");
+  // A proxied load means the cache now has the blob
+  const proxied = sources.get(stripFragment(el.getAttribute("src") ?? ""));
+  if (proxied) getBlobInventory(proxied.proxyBase).record(proxied.sha256, true);
   // Videos are pinned when played, not when their metadata loads
   if (event.type === "loadedmetadata") return;
   const key = normalizePinUrl(el.currentSrc || el.getAttribute("src") || "");

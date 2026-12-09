@@ -96,12 +96,15 @@ describe("BlobInventory", () => {
     ]);
     const inventory = new BlobInventory(BASE, { fetch, now: () => now });
 
-    expect(await inventory.check(EMPTY_HASH)).toBe(true);
-    expect(await inventory.check(ABSENT_HASH)).toBe(false);
+    expect(await inventory.check(EMPTY_HASH)).toEqual({
+      present: true,
+      source: "filter",
+    });
+    expect((await inventory.check(ABSENT_HASH))?.present).toBe(false);
     expect(requests).toHaveLength(1);
 
     now = 61_000;
-    expect(await inventory.check(EMPTY_HASH)).toBe(true);
+    expect((await inventory.check(EMPTY_HASH))?.present).toBe(true);
     expect(requests).toHaveLength(2);
     expect(new Headers(requests[1].headers).get("If-None-Match")).toBe('"a"');
   });
@@ -110,6 +113,12 @@ describe("BlobInventory", () => {
     const { fetch } = server([() => new Response("nope", { status: 404 })]);
     const inventory = new BlobInventory(BASE, { fetch });
     expect(await inventory.check(EMPTY_HASH)).toBeUndefined();
+    // Observations still count without a filter
+    inventory.record(EMPTY_HASH, false);
+    expect(inventory.lookup(EMPTY_HASH)).toEqual({
+      present: false,
+      source: "recent",
+    });
   });
 
   it("refuses inventories over the size limit", async () => {
@@ -125,6 +134,46 @@ describe("BlobInventory", () => {
     expect(inventory.has(ABSENT_HASH)).toBe(false);
     inventory.markStored(ABSENT_HASH);
     expect(inventory.has(ABSENT_HASH)).toBe(true);
+  });
+
+  it("prefers a recent miss over the filter, until it expires", async () => {
+    let now = 0;
+    const { fetch } = server([() => new Response(hex(TWO_HASHES))]);
+    const inventory = new BlobInventory(BASE, { fetch, now: () => now });
+    await inventory.load();
+    inventory.record(EMPTY_HASH, false);
+    expect(inventory.lookup(EMPTY_HASH)).toEqual({
+      present: false,
+      source: "recent",
+    });
+    now = 5 * 60_000 + 1;
+    expect(inventory.lookup(EMPTY_HASH)).toEqual({
+      present: true,
+      source: "filter",
+    });
+  });
+
+  it("evicts the least recently used observation", () => {
+    const inventory = new BlobInventory(BASE, { recentLimit: 2 });
+    inventory.record(EMPTY_HASH, true);
+    inventory.record(HELLO_HASH, true);
+    inventory.lookup(EMPTY_HASH); // now most recent
+    inventory.record(ABSENT_HASH, false);
+    expect(inventory.has(EMPTY_HASH)).toBe(true);
+    expect(inventory.has(HELLO_HASH)).toBeUndefined();
+    expect(inventory.has(ABSENT_HASH)).toBe(false);
+  });
+
+  it("drops observations a newer snapshot includes", async () => {
+    let now = 0;
+    const { fetch } = server([() => new Response(hex(TWO_HASHES))]);
+    const inventory = new BlobInventory(BASE, { fetch, now: () => now });
+    inventory.record(EMPTY_HASH, false); // observed long before the snapshot
+    now = 1700000000 * 1000;
+    inventory.record(HELLO_HASH, false); // too close to the cutoff to drop
+    await inventory.load();
+    expect(inventory.lookup(EMPTY_HASH)?.source).toBe("filter");
+    expect(inventory.lookup(HELLO_HASH)?.source).toBe("recent");
   });
 });
 

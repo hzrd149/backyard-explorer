@@ -8,8 +8,9 @@ import { hexToBytes } from "@noble/hashes/utils.js";
  *
  * A negative answer means the blob was absent when the snapshot was taken; a
  * positive one means it probably was present (about 1% false positives).
- * Neither says anything about blobs added since, so hashes this app stored in
- * the cache after loading the filter are tracked separately.
+ * Neither says anything about blobs added or removed since, so what the app
+ * learns about single blobs (a HEAD answer, a proxied load, an upload) is kept
+ * in a small LRU of recent hits and misses that is checked before the filter.
  *
  * https://github.com/hzrd149/blossom/pull/120
  */
@@ -24,6 +25,15 @@ const MIN_REUSE_MS = 30_000;
 /** Upper bound, so a long max-age doesn't hide new blobs for too long */
 const MAX_REUSE_MS = 10 * 60_000;
 const FETCH_TIMEOUT_MS = 30_000;
+/** Recent hits and misses remembered per server */
+const RECENT_LIMIT = 4096;
+/**
+ * Misses go stale quickly: loading a blob through the cache fetches it
+ * upstream. Hits only expire when a newer snapshot supersedes them.
+ */
+const MISS_TTL_MS = 5 * 60_000;
+/** Allowance for the server's clock when comparing with a snapshot cutoff */
+const CLOCK_SKEW_MS = 5 * 60_000;
 
 type Fetch = (input: string | URL, init?: RequestInit) => Promise<Response>;
 
@@ -140,6 +150,20 @@ export interface BlobInventoryOptions {
   fetch?: Fetch;
   maxBytes?: number;
   now?: () => number;
+  /** How many recent hits and misses to remember */
+  recentLimit?: number;
+}
+
+/** What is known about a blob, and whether a recent observation or the filter said so */
+export interface BlobLookup {
+  present: boolean;
+  /** "recent" for an observed hit or miss; "filter" for the snapshot's answer */
+  source: "recent" | "filter";
+}
+
+interface Observation {
+  present: boolean;
+  at: number;
 }
 
 /**
@@ -157,14 +181,16 @@ export class BlobInventory {
   #etag: string | undefined;
   #expires = 0;
   #pending: Promise<InventoryFilter | undefined> | undefined;
-  /** Hashes this app stored in the cache, which a snapshot may predate */
-  readonly #added = new Set<string>();
+  /** Recent hits and misses, least recently used first */
+  readonly #recent = new Map<string, Observation>();
+  readonly #recentLimit: number;
 
   constructor(base: string, options: BlobInventoryOptions = {}) {
     this.base = base;
     this.#fetch = options.fetch ?? ((input, init) => fetch(input, init));
     this.#maxBytes = options.maxBytes ?? MAX_INVENTORY_BYTES;
     this.#now = options.now ?? Date.now;
+    this.#recentLimit = options.recentLimit ?? RECENT_LIMIT;
   }
 
   /** The current filter, refreshing it first when it is due */
@@ -182,25 +208,56 @@ export class BlobInventory {
   }
 
   /**
-   * Whether the cache has a blob: true when the filter (probably) has it or
-   * the app stored it since, false when the snapshot lacked it, and undefined
-   * when no filter could be loaded
+   * What is known about a blob: a recent hit or miss first, then the filter.
+   * Undefined when neither knows, e.g. the server has no inventory.
    */
-  has(sha256Hex: string): boolean | undefined {
+  lookup(sha256Hex: string): BlobLookup | undefined {
     const hash = sha256Hex.toLowerCase();
-    if (this.#added.has(hash)) return true;
-    return this.#filter?.has(hash);
+    const seen = this.#recent.get(hash);
+    if (seen) {
+      if (!seen.present && this.#now() - seen.at > MISS_TTL_MS) {
+        this.#recent.delete(hash);
+      } else {
+        // Move to the most recently used end
+        this.#recent.delete(hash);
+        this.#recent.set(hash, seen);
+        return { present: seen.present, source: "recent" };
+      }
+    }
+    const present = this.#filter?.has(hash);
+    return present === undefined ? undefined : { present, source: "filter" };
   }
 
-  /** Load the filter if it is due, then check a hash */
-  async check(sha256Hex: string): Promise<boolean | undefined> {
+  /** Whether the cache (probably) has a blob; undefined when unknown */
+  has(sha256Hex: string): boolean | undefined {
+    return this.lookup(sha256Hex)?.present;
+  }
+
+  /** Load the filter if it is due, then look up a hash */
+  async check(sha256Hex: string): Promise<BlobLookup | undefined> {
     await this.load();
-    return this.has(sha256Hex);
+    return this.lookup(sha256Hex);
+  }
+
+  /** Remember whether the cache had a blob, as just observed */
+  record(sha256Hex: string, present: boolean): void {
+    const hash = sha256Hex.toLowerCase();
+    this.#recent.delete(hash);
+    this.#recent.set(hash, { present, at: this.#now() });
+    while (this.#recent.size > this.#recentLimit)
+      this.#recent.delete(this.#recent.keys().next().value!);
   }
 
   /** Record a blob this app just stored, which the snapshot can't know about */
   markStored(sha256Hex: string): void {
-    this.#added.add(sha256Hex.toLowerCase());
+    this.record(sha256Hex, true);
+  }
+
+  /** Forget observations a new snapshot certainly includes */
+  #supersede(filter: InventoryFilter): void {
+    const cutoff = filter.snapshotAt * 1000 - CLOCK_SKEW_MS;
+    for (const [hash, seen] of this.#recent)
+      if (seen.at < cutoff) this.#recent.delete(hash);
   }
 
   async #refresh(): Promise<InventoryFilter | undefined> {
@@ -224,8 +281,7 @@ export class BlobInventory {
       );
       this.#filter = filter;
       this.#etag = response.headers.get("ETag") ?? undefined;
-      // #added is kept: clocks can't prove a blob stored just before the
-      // refresh made it into the new snapshot
+      this.#supersede(filter);
       this.#expires = this.#now() + reuseMs(response);
       return filter;
     } catch {
