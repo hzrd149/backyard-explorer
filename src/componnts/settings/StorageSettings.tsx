@@ -8,11 +8,8 @@ import {
   type JSX,
 } from "solid-js";
 import { createStore, unwrap } from "solid-js/store";
-import {
-  decodeProfilePointer,
-  npubEncode,
-  relaySet,
-} from "applesauce-core/helpers";
+import { npubEncode, relaySet } from "applesauce-core/helpers";
+import { parseCvmServer } from "../../services/CvmServer";
 import { Field, SettingsGroup, ToggleField } from "./SettingsFields";
 import { ServerListInput } from "./ServerInputs";
 import type {
@@ -53,7 +50,6 @@ import {
 
 /** Matches CvmKvBackend's DEFAULT_CVM_RELAYS, without loading the CVM client */
 const DEFAULT_RELAYS = ["wss://relay.contextvm.org/"];
-const HEX64 = /^[0-9a-f]{64}$/i;
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -61,18 +57,6 @@ function errorText(error: unknown): string {
 
 function short(hex: string): string {
   return `${hex.slice(0, 8)}…${hex.slice(-8)}`;
-}
-
-/** A hex pubkey, npub or nprofile, with the nprofile's relay hints */
-function parseServer(
-  input: string,
-): { pubkey: string; relays: string[] } | undefined {
-  const value = input.trim().replace(/^nostr:/, "");
-  if (HEX64.test(value)) return { pubkey: value.toLowerCase(), relays: [] };
-  const pointer = decodeProfilePointer(value);
-  return pointer
-    ? { pubkey: pointer.pubkey, relays: pointer.relays ?? [] }
-    : undefined;
 }
 
 /**
@@ -347,6 +331,13 @@ function RemoteSetup() {
 
   const usedRelays = () => (relays().length ? relays() : DEFAULT_RELAYS);
 
+  /** Take a server address, and the relays it names when it is an nprofile */
+  const enterServer = (value: string) => {
+    setServer(value);
+    const hinted = parseCvmServer(value)?.relays;
+    if (hinted?.length) setRelays(hinted);
+  };
+
   onCleanup(() => {
     // Leaving settings without switching drops the trial connection
     if (!busy()) void remote()?.close();
@@ -369,12 +360,12 @@ function RemoteSetup() {
   };
 
   const connect = async () => {
-    const parsed = parseServer(server());
+    const parsed = parseCvmServer(server());
     if (!parsed) {
       setError("Enter the server's hex pubkey, npub or nprofile");
       return;
     }
-    const serverRelays = relaySet(usedRelays(), parsed.relays);
+    const serverRelays = relaySet(usedRelays());
     setConnecting(true);
     setError(undefined);
     try {
@@ -501,7 +492,7 @@ function RemoteSetup() {
         />
         <Field
           label="Server"
-          hint="The server's hex pubkey, npub or nprofile. An nprofile's relays are added to the list above."
+          hint="The server's hex pubkey, npub or nprofile. An nprofile's relays replace the list above."
         >
           <input
             type="text"
@@ -509,7 +500,7 @@ function RemoteSetup() {
             placeholder="npub1… or nprofile1…"
             value={server()}
             disabled={!!remote()}
-            onInput={(e) => setServer(e.currentTarget.value)}
+            onInput={(e) => enterServer(e.currentTarget.value)}
           />
         </Field>
         <Show when={!remote()}>

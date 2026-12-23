@@ -8,6 +8,7 @@ import {
   RELATR_DEFAULT_RELAYS,
   RELATR_SERVER_PUBKEY,
 } from "../../services/ConfigService";
+import { parseCvmServer } from "../../services/CvmServer";
 import { LOOKUP_PROVIDERS, type SettingsDraft } from "./SettingsDraft";
 import { Field, SettingsGroup } from "./SettingsFields";
 import { ServerInput, ServerListInput } from "./ServerInputs";
@@ -136,18 +137,23 @@ function ProviderFields(props: {
 
       <Show when={props.id === "relatr"}>
         <Field
-          label="Server pubkey"
+          label="Server"
           optional
-          hint="Hex public key of the Relatr server. Leave empty to use the default server, shown in the field."
+          hint="The Relatr server's hex pubkey, npub or nprofile. An nprofile's relays replace the list below. Leave empty to use the default server, shown in the field."
         >
           <input
             type="text"
             placeholder={RELATR_SERVER_PUBKEY}
             class="input input-bordered w-full font-mono"
             value={props.draft.relatrPubkey}
-            onInput={(e) =>
-              props.setDraft("relatrPubkey", e.currentTarget.value)
-            }
+            onInput={(e) => {
+              // Stored as a hex pubkey and relays, however it was entered
+              const value = e.currentTarget.value;
+              const address = parseCvmServer(value);
+              if (address?.relays.length)
+                props.setDraft("relatrRelays", address.relays);
+              props.setDraft("relatrPubkey", address?.pubkey ?? value);
+            }}
           />
         </Field>
         <div class="space-y-2">
