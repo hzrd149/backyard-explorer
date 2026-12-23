@@ -25,6 +25,7 @@ import {
   Icon,
   kindOf,
   SETTINGS_ICON,
+  CopySourceNpub,
   SourceAvatar,
   type SourceKind,
   sourcePubkeys,
@@ -325,10 +326,10 @@ function SourceItem(props: {
   });
 
   return (
-    <li>
+    <li class="flex-row items-center">
       <button
         type="button"
-        class="items-start py-2"
+        class="min-w-0 flex-1 items-start py-2"
         classList={{ "menu-active": props.active }}
         aria-current={props.active ? "page" : undefined}
         onClick={() => props.select(key())}
@@ -378,6 +379,7 @@ function SourceItem(props: {
           <Icon path={SYNC_ICON} class="animate-spin text-info" />
         </Show>
       </button>
+      <CopySourceNpub source={props.source} compact />
     </li>
   );
 }

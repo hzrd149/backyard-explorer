@@ -1,3 +1,4 @@
+import { npubEncode } from "applesauce-core/helpers";
 import { createSignal, onCleanup, Show } from "solid-js";
 import UserAvatar from "../UserAvatar";
 import UserName from "../UserName";
@@ -188,14 +189,78 @@ export function SourceTitle(props: { source: SourceConfig; class?: string }) {
   );
 }
 
+function sourceAuthor(source: SourceConfig) {
+  return source.type === "pubkey" ? source.pubkey : listAuthor(source);
+}
+
+export function CopySourceNpub(props: {
+  source: SourceConfig;
+  compact?: boolean;
+}) {
+  return (
+    <Show when={sourceAuthor(props.source)} keyed>
+      {(key) => (
+        <CopyNpub
+          pubkey={key}
+          compact={props.compact}
+          list={props.source.type === "list"}
+        />
+      )}
+    </Show>
+  );
+}
+
+export function CopyNpub(props: {
+  pubkey: string;
+  compact?: boolean;
+  list?: boolean;
+}) {
+  const [copied, setCopied] = createSignal<string>();
+  let timer: ReturnType<typeof setTimeout>;
+  onCleanup(() => clearTimeout(timer));
+  const label = () =>
+    copied() === props.pubkey
+      ? "Copied"
+      : props.list
+        ? "Copy list author npub"
+        : "Copy npub";
+  const copy = async () => {
+    const key = props.pubkey;
+    const npub = npubEncode(key);
+    try {
+      await navigator.clipboard.writeText(npub);
+      setCopied(key);
+      clearTimeout(timer);
+      timer = setTimeout(() => setCopied(undefined), 1500);
+    } catch {
+      window.prompt("Copy npub", npub);
+    }
+  };
+  return (
+    <button
+      type="button"
+      class="btn btn-ghost btn-sm shrink-0 align-middle"
+      classList={{ "btn-square": props.compact }}
+      title={label()}
+      aria-label={label()}
+      onClick={copy}
+    >
+      <Icon
+        path={
+          copied() === props.pubkey
+            ? "M5 12l4 4L19 6"
+            : "M9 9h11v12H9z M5 15H3V3h11v2"
+        }
+      />
+      <Show when={!props.compact}>{label()}</Show>
+    </button>
+  );
+}
+
 export function SourceAvatar(props: {
   source: SourceConfig;
   size?: "sm" | "md" | "lg";
 }) {
-  const pubkey = () =>
-    props.source.type === "pubkey"
-      ? props.source.pubkey
-      : listAuthor(props.source);
   const box = () =>
     props.size === "lg"
       ? "h-16 w-16"
@@ -204,7 +269,7 @@ export function SourceAvatar(props: {
         : "h-8 w-8";
   return (
     <Show
-      when={pubkey()}
+      when={sourceAuthor(props.source)}
       fallback={
         <div
           class={`flex shrink-0 items-center justify-center rounded-full bg-base-300 ${box()}`}

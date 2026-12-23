@@ -31,6 +31,7 @@ import {
   formatRelative,
   Icon,
   kindOf,
+  CopySourceNpub,
   SourceAvatar,
   sourcePubkeys,
   SourceTitle,
@@ -141,6 +142,7 @@ export default function SyncSourceView(props: {
             <span class="badge badge-outline">
               {KIND_LABELS[kindOf(props.source)]}
             </span>
+            <CopySourceNpub source={props.source} />
             <Show when={kindOf(props.source) === "lists" && listDetails()}>
               {(details) => (
                 <span>
