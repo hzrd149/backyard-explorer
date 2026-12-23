@@ -31,7 +31,9 @@ import {
   formatRelative,
   Icon,
   kindOf,
-  CopySourceNpub,
+  CopyNpubItem,
+  MoreMenu,
+  sourceAuthor,
   SourceAvatar,
   sourcePubkeys,
   SourceTitle,
@@ -142,7 +144,6 @@ export default function SyncSourceView(props: {
             <span class="badge badge-outline">
               {KIND_LABELS[kindOf(props.source)]}
             </span>
-            <CopySourceNpub source={props.source} />
             <Show when={kindOf(props.source) === "lists" && listDetails()}>
               {(details) => (
                 <span>
@@ -198,48 +199,47 @@ export default function SyncSourceView(props: {
               </button>
             )}
           </Show>
-          <div class="dropdown dropdown-end">
-            <div
-              tabindex="0"
-              role="button"
-              class="btn btn-ghost btn-square"
-              aria-label="More actions"
-            >
-              <Icon path="M12 5h.01M12 12h.01M12 19h.01" />
-            </div>
-            <ul
-              tabindex="0"
-              class="menu dropdown-content z-10 w-56 rounded-box border border-base-300 bg-base-100 p-2 shadow"
-            >
-              <li>
-                <button
-                  type="button"
-                  disabled={!!ownJob()}
-                  onClick={() => void act(() => syncSource(key(), true))}
-                >
-                  Full resync
-                </button>
-              </li>
-              <li>
-                <button type="button" onClick={rename}>
-                  Edit label
-                </button>
-              </li>
-              <li>
-                <button
-                  type="button"
-                  onClick={() => void act(() => relabelSource(key()))}
-                >
-                  Reload name from relays
-                </button>
-              </li>
-              <li>
-                <button type="button" class="text-error" onClick={remove}>
-                  Remove
-                </button>
-              </li>
-            </ul>
-          </div>
+          <MoreMenu label="More actions">
+            <Show when={sourceAuthor(props.source)}>
+              {(pubkey) => (
+                <CopyNpubItem
+                  pubkey={pubkey()}
+                  label={
+                    props.source.type === "list"
+                      ? "Copy list author's npub"
+                      : undefined
+                  }
+                />
+              )}
+            </Show>
+            <li>
+              <button
+                type="button"
+                disabled={!!ownJob()}
+                onClick={() => void act(() => syncSource(key(), true))}
+              >
+                Full resync
+              </button>
+            </li>
+            <li>
+              <button type="button" onClick={rename}>
+                Edit label
+              </button>
+            </li>
+            <li>
+              <button
+                type="button"
+                onClick={() => void act(() => relabelSource(key()))}
+              >
+                Reload name from relays
+              </button>
+            </li>
+            <li>
+              <button type="button" class="text-error" onClick={remove}>
+                Remove
+              </button>
+            </li>
+          </MoreMenu>
         </div>
       </div>
 

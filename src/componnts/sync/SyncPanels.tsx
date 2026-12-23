@@ -16,10 +16,11 @@ import {
 import { KIND_NAMES } from "../../services/QueryAssist";
 import type { AuthorSyncResult } from "../../services/SyncTypes";
 import {
-  CopyNpub,
+  CopyNpubItem,
   CursorAge,
   findSourceByKey,
   formatCount,
+  MoreMenu,
   formatDuration,
   formatRelative,
   SourceTitle,
@@ -265,7 +266,6 @@ function CurrentAuthorLine(props: { author: CurrentAuthor }) {
       <UserAvatar pubkey={props.author.pubkey} size="sm" />
       <div class="min-w-0 flex-1">
         <UserName pubkey={props.author.pubkey} class="font-medium" />
-        <CopyNpub pubkey={props.author.pubkey} compact />
         <div class="text-sm text-base-content/70">
           {props.author.since === null
             ? "Full history"
@@ -549,7 +549,6 @@ function AuthorItem(props: { row: AuthorRow }) {
       <UserAvatar pubkey={props.row.pubkey} size="sm" />
       <div class="min-w-0 flex-1 space-y-1">
         <UserName pubkey={props.row.pubkey} class="font-medium" />
-        <CopyNpub pubkey={props.row.pubkey} compact />
         <div class="text-sm text-base-content/70">
           <Show when={result()}>
             {(r) => <>{formatCount(r().imported, "event")} last time · </>}
@@ -580,6 +579,9 @@ function AuthorItem(props: { row: AuthorRow }) {
           {(r) => <StatusBadge status={r().status} />}
         </Show>
       </Show>
+      <MoreMenu label="More actions for this author">
+        <CopyNpubItem pubkey={props.row.pubkey} />
+      </MoreMenu>
     </li>
   );
 }

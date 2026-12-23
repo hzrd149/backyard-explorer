@@ -1,5 +1,5 @@
 import { npubEncode } from "applesauce-core/helpers";
-import { createSignal, onCleanup, Show } from "solid-js";
+import { createSignal, onCleanup, Show, type JSX } from "solid-js";
 import UserAvatar from "../UserAvatar";
 import UserName from "../UserName";
 import type { AuthorSyncStatus, SourceConfig } from "../../services/SyncTypes";
@@ -189,71 +189,69 @@ export function SourceTitle(props: { source: SourceConfig; class?: string }) {
   );
 }
 
-function sourceAuthor(source: SourceConfig) {
+/** The person a source is about: who is synced, or who made the list */
+export function sourceAuthor(source: SourceConfig) {
   return source.type === "pubkey" ? source.pubkey : listAuthor(source);
 }
 
-export function CopySourceNpub(props: {
-  source: SourceConfig;
-  compact?: boolean;
-}) {
+/** A ⋮ button opening a menu of less common actions, given as list items */
+export function MoreMenu(props: { label: string; children: JSX.Element }) {
   return (
-    <Show when={sourceAuthor(props.source)} keyed>
-      {(key) => (
-        <CopyNpub
-          pubkey={key}
-          compact={props.compact}
-          list={props.source.type === "list"}
-        />
-      )}
-    </Show>
+    <div class="dropdown dropdown-end shrink-0">
+      <div
+        tabindex="0"
+        role="button"
+        class="btn btn-ghost btn-square"
+        aria-label={props.label}
+        title={props.label}
+      >
+        <Icon path="M12 5h.01M12 12h.01M12 19h.01" />
+      </div>
+      <ul
+        tabindex="0"
+        class="menu dropdown-content z-10 w-56 rounded-box border border-base-300 bg-base-100 p-2 shadow"
+      >
+        {props.children}
+      </ul>
+    </div>
   );
 }
 
-export function CopyNpub(props: {
-  pubkey: string;
-  compact?: boolean;
-  list?: boolean;
-}) {
-  const [copied, setCopied] = createSignal<string>();
+/** A menu item copying an npub; it says so briefly, then closes the menu */
+export function CopyNpubItem(props: { pubkey: string; label?: string }) {
+  const [copied, setCopied] = createSignal(false);
+  let button: HTMLButtonElement | undefined;
   let timer: ReturnType<typeof setTimeout>;
   onCleanup(() => clearTimeout(timer));
-  const label = () =>
-    copied() === props.pubkey
-      ? "Copied"
-      : props.list
-        ? "Copy list author npub"
-        : "Copy npub";
   const copy = async () => {
-    const key = props.pubkey;
-    const npub = npubEncode(key);
+    const npub = npubEncode(props.pubkey);
     try {
       await navigator.clipboard.writeText(npub);
-      setCopied(key);
-      clearTimeout(timer);
-      timer = setTimeout(() => setCopied(undefined), 1500);
     } catch {
       window.prompt("Copy npub", npub);
+      return;
     }
+    setCopied(true);
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      setCopied(false);
+      // The menu is open while something in it has focus
+      const focused = document.activeElement;
+      if (
+        focused instanceof HTMLElement &&
+        button?.closest(".dropdown")?.contains(focused)
+      )
+        focused.blur();
+    }, 1000);
   };
   return (
-    <button
-      type="button"
-      class="btn btn-ghost btn-sm shrink-0 align-middle"
-      classList={{ "btn-square": props.compact }}
-      title={label()}
-      aria-label={label()}
-      onClick={copy}
-    >
-      <Icon
-        path={
-          copied() === props.pubkey
-            ? "M5 12l4 4L19 6"
-            : "M9 9h11v12H9z M5 15H3V3h11v2"
-        }
-      />
-      <Show when={!props.compact}>{label()}</Show>
-    </button>
+    <li>
+      <button ref={button} type="button" onClick={copy}>
+        <span aria-live="polite">
+          {copied() ? "Copied" : (props.label ?? "Copy npub")}
+        </span>
+      </button>
+    </li>
   );
 }
 
