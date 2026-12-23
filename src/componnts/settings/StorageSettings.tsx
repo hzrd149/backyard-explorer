@@ -117,6 +117,37 @@ function CopyModeChoice(props: {
   );
 }
 
+/**
+ * The namespace settings, folded away since the defaults suit most people.
+ * Starts open when some are already changed, and errors show even when closed.
+ */
+function NamespacesPanel(props: {
+  description: string;
+  open?: boolean;
+  error?: string;
+  children: JSX.Element;
+}) {
+  return (
+    <section class="space-y-3 py-8">
+      <details
+        class="collapse collapse-arrow border border-base-300 bg-base-100"
+        open={props.open}
+      >
+        <summary class="collapse-title font-semibold">
+          Advanced: namespaces
+        </summary>
+        <div class="collapse-content space-y-5">
+          <p class="text-sm text-base-content/70">{props.description}</p>
+          {props.children}
+        </div>
+      </details>
+      <Show when={props.error}>
+        {(text) => <ErrorText>{text()}</ErrorText>}
+      </Show>
+    </section>
+  );
+}
+
 /** Namespace names per group, the defaults shown as placeholders */
 function NamespaceFields(props: {
   overrides: NamespaceOverrides;
@@ -600,8 +631,8 @@ function RemoteSetup() {
       </SettingsGroup>
 
       <Show when={remote()}>
-        <SettingsGroup
-          title="3. Namespaces"
+        <NamespacesPanel
+          error={namespaceError()}
           description="Each kind of data goes into its own namespace. The defaults suit most people; change them to keep separate sets of data, such as one per device or profile."
         >
           <NamespaceFields
@@ -619,13 +650,10 @@ function RemoteSetup() {
           >
             Use the default namespaces
           </button>
-          <Show when={namespaceError()}>
-            {(text) => <ErrorText>{text()}</ErrorText>}
-          </Show>
-        </SettingsGroup>
+        </NamespacesPanel>
 
         <SettingsGroup
-          title="4. Move your data"
+          title="3. Move your data"
           description="Switching reloads the app with the server's data."
         >
           <Show
@@ -805,17 +833,15 @@ function RemoteStatus(props: {
         </SettingsGroup>
       </Show>
 
-      <SettingsGroup
-        title="Namespaces"
+      <NamespacesPanel
+        open={Object.keys(props.config.namespaces).length > 0}
+        error={namespaceError()}
         description="Changing a namespace reloads the app with whatever that namespace holds; nothing is copied."
       >
         <NamespaceFields
           overrides={overrides}
           onChange={(group, value) => setOverrides(group, value)}
         />
-        <Show when={namespaceError()}>
-          {(text) => <ErrorText>{text()}</ErrorText>}
-        </Show>
         <button
           type="button"
           class="btn"
@@ -824,7 +850,7 @@ function RemoteStatus(props: {
         >
           Save namespaces and reload
         </button>
-      </SettingsGroup>
+      </NamespacesPanel>
 
       <SettingsGroup
         title="Stop using remote storage"
