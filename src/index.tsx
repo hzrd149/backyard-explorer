@@ -37,7 +37,7 @@ async function start(): Promise<void> {
   bootStatus("Loading browser signer");
   await import("window.nostr.js");
   bootStatus(`Opening ${activeBackendKind()} storage and loading startup keys`);
-  // A remote server can take a while to answer, or never does
+  // The first start with a remote server waits for it, and it may never answer
   const connecting =
     activeBackendKind() === "cvm"
       ? render(() => <StorageConnecting />, root)

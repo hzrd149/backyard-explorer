@@ -158,6 +158,11 @@ function applyConfig(config: Config): void {
   if (removedProxy) void detectLocalBlossomProxy();
 }
 
+// Settings changed on another device, found after the app started
+storageMap("settings").onRefresh((keys) => {
+  if (keys.includes(SETTINGS_CONFIG_KEY)) applyConfig(loadConfig());
+});
+
 export function updateConfig(updates: Config): void {
   const config = { ...getConfig(), ...updates };
   saveConfig(config);

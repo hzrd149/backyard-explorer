@@ -28,6 +28,7 @@ import {
 import {
   addToHistory,
   getHistory,
+  onHistoryRefresh,
   removeFromHistory,
 } from "../services/QueryHistory";
 import { firstLoaded, getUser } from "../services/Nostr";
@@ -77,6 +78,7 @@ export default function SearchBar(props: SearchBarProps) {
   const [dismissed, setDismissed] = createSignal(false);
   const [active, setActive] = createSignal(-1);
   const [history, setHistory] = createSignal(getHistory());
+  onCleanup(onHistoryRefresh(() => setHistory(getHistory())));
   const [people, setPeople] = createSignal<MenuItem[]>([]);
   let input: HTMLInputElement | undefined;
   let intervalId: number | undefined;

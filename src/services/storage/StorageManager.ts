@@ -3,14 +3,14 @@ import { registerStatus } from "../Diagnostics";
 import type { KvBackend } from "./KvBackend";
 import { KvMap } from "./KvMap";
 import { KvLoader } from "./KvLoader";
-import {
-  LOCAL_WRITE_DELAY_MS,
-  LOCAL_WRITE_MAX_DELAY_MS,
-  REMOTE_WRITE_DELAY_MS,
-  REMOTE_WRITE_MAX_DELAY_MS,
-} from "./KvWriter";
 import { LocalKvBackend } from "./LocalKvBackend";
-import { STARTUP_KEYS, SYNC_CONFIG_KEY } from "./Keys";
+import {
+  deleteReplica,
+  ReplicaKvBackend,
+  type PullKeys,
+} from "./ReplicaKvBackend";
+import { HISTORY_QUERIES_KEY, STARTUP_KEYS, SYNC_CONFIG_KEY } from "./Keys";
+import { mergeHistory } from "./MergeHistory";
 import type { CvmIdentity, CvmKvBackend, CvmSession } from "./CvmKvBackend";
 import {
   cleanOverrides,
@@ -29,6 +29,11 @@ import {
 /**
  * Where the app's portable data lives: IndexedDB in this browser, or a remote
  * CVM KV server. The choice (and the remote's login) is kept in localStorage.
+ *
+ * With a remote, the app reads and writes a copy of its data in this browser
+ * ({@link ReplicaKvBackend}), and changes are sent to the server in the
+ * background. Only the first start with a server waits for it; later ones use
+ * the copy at once, then read the startup keys again.
  *
  * Nothing scans a namespace before the app renders: the settings, history and
  * sync config are read by key, one batched read per group. The rest of the
@@ -50,7 +55,11 @@ export type BackendConfig =
   | ({ type: "cvm"; namespaces: NamespaceOverrides } & CvmSession);
 
 export type StorageStatus =
-  { state: "loading" } | { state: "ready" } | { state: "error"; error: string };
+  | { state: "loading" }
+  /** Waiting for the server, which this browser has no copy of yet */
+  | { state: "connecting" }
+  | { state: "ready" }
+  | { state: "error"; error: string };
 
 function localStore(): Storage | undefined {
   try {
@@ -111,11 +120,12 @@ function overridesOf(config: BackendConfig): NamespaceOverrides {
 }
 
 const active = effectiveConfig();
-let backend: Promise<KvBackend> | undefined;
+let remoteBackend: Promise<CvmKvBackend> | undefined;
 
-function openBackend(): Promise<KvBackend> {
-  backend ??= (async (): Promise<KvBackend> => {
-    if (active.type === "local") return new LocalKvBackend();
+/** Connect to the remote this page uses, once */
+function openRemote(): Promise<CvmKvBackend> {
+  remoteBackend ??= (async () => {
+    if (active.type === "local") throw new Error("No storage server is in use");
     const { CvmKvBackend } = await cvm();
     const remote = await CvmKvBackend.connect(active);
     // Keep the token the server issued, so the next load needs no signature
@@ -125,21 +135,32 @@ function openBackend(): Promise<KvBackend> {
     }
     return remote;
   })().catch((error) => {
-    backend = undefined;
+    remoteBackend = undefined;
     throw error;
   });
-  return backend;
+  return remoteBackend;
 }
 
 const isRemote = active.type === "cvm";
-const writeOptions = {
-  delayMs: isRemote ? REMOTE_WRITE_DELAY_MS : LOCAL_WRITE_DELAY_MS,
-  maxDelayMs: isRemote ? REMOTE_WRITE_MAX_DELAY_MS : LOCAL_WRITE_MAX_DELAY_MS,
-};
+
+/** The database holding the copy of a user's data on a server */
+function replicaDatabase(session: CvmSession): string {
+  return `backyard-explorer-replica:${session.pubkey}:${session.userPubkey}`;
+}
+
+const replica =
+  active.type === "cvm"
+    ? new ReplicaKvBackend({
+        database: replicaDatabase(active),
+        remote: openRemote,
+        readThrough: [namespaceFor("pins", active.namespaces)],
+      })
+    : undefined;
+const backend: KvBackend = replica ?? new LocalKvBackend();
 
 function namespaceOf(group: StorageGroup) {
   const name = namespaceFor(group, overridesOf(active));
-  return async () => (await openBackend()).namespace(name);
+  return async () => backend.namespace(name);
 }
 
 const MAP_GROUPS = STORAGE_GROUPS.filter(
@@ -149,11 +170,7 @@ const MAP_GROUPS = STORAGE_GROUPS.filter(
 const maps = Object.fromEntries(
   MAP_GROUPS.map((group) => [
     group,
-    new KvMap(
-      namespaceFor(group, overridesOf(active)),
-      namespaceOf(group),
-      writeOptions,
-    ),
+    new KvMap(namespaceFor(group, overridesOf(active)), namespaceOf(group)),
   ]),
 ) as Record<MapGroup, KvMap>;
 
@@ -161,7 +178,6 @@ const pins = new KvLoader(
   namespaceFor("pins", overridesOf(active)),
   namespaceOf("pins"),
   {
-    ...writeOptions,
     // IndexedDB answers at once; a remote read is worth waiting a moment for
     // more keys to ask about in the same request
     batchDelayMs: isRemote ? 50 : 5,
@@ -173,6 +189,20 @@ const writers = (): (KvMap | KvLoader)[] => [
   ...MAP_GROUPS.map((g) => maps[g]),
   pins,
 ];
+
+registerStatus(() =>
+  replica && (replica.unsent() || replica.lastError())
+    ? [
+        {
+          process: "storage replica",
+          stage: replica.lastError()
+            ? "Waiting to retry the server"
+            : "Changes waiting to be sent",
+          unsent: replica.unsent(),
+        },
+      ]
+    : [],
+);
 
 registerStatus(() =>
   writers().flatMap((group) => {
@@ -204,9 +234,33 @@ export function pinStorage(): KvLoader {
   return pins;
 }
 
+/** How long to wait for the server before using the copy of its data */
+const PULL_TIMEOUT_MS = 15_000;
+
+/** Bring the copy of whole groups up to date, if the server answers in time */
+async function pullGroups(
+  from: ReplicaKvBackend,
+  groups: MapGroup[],
+): Promise<void> {
+  const names = groups.map((g) => namespaceFor(g, overridesOf(active)));
+  // Without a full copy there is nothing to fall back on
+  if (!(await from.hasPulled(names, "full"))) return from.pullAll(names);
+  const signal = AbortSignal.timeout(PULL_TIMEOUT_MS);
+  const late = new Promise<never>((_, reject) =>
+    signal.addEventListener("abort", () => reject(signal.reason)),
+  );
+  try {
+    await Promise.race([from.pullAll(names, signal), late]);
+  } catch (error) {
+    console.warn("Using this browser's copy of the server's data", error);
+  }
+}
+
 /** Read whole groups into memory, once; for data used in full, like Sync's */
 export async function loadStorageGroups(groups: MapGroup[]): Promise<void> {
   await initStorage();
+  const missing = groups.filter((group) => !maps[group].isLoaded());
+  if (replica && missing.length) await pullGroups(replica, missing);
   await Promise.all(groups.map((group) => maps[group].ensureLoaded()));
 }
 
@@ -218,12 +272,20 @@ export function activeBackendKind(): "local" | "cvm" {
   return active.type;
 }
 
-/** Changes waiting to be written, across every group */
+/** Changes waiting to be written, or sent to the server, across every group */
 export function pendingWrites(): number {
-  return writers().reduce((n, w) => n + w.pendingWrites(), 0);
+  return writers().reduce(
+    (n, w) => n + w.pendingWrites(),
+    replica?.unsent() ?? 0,
+  );
 }
 
-/** The first group whose last write failed, and why */
+/** Why the server couldn't be reached last time; changes wait in this browser */
+export function storageSyncError(): string | undefined {
+  return replica?.lastError();
+}
+
+/** The first group whose last write to this browser failed, and why */
 export function storageWriteError(): string | undefined {
   for (const writer of writers()) {
     const error = writer.lastError();
@@ -232,9 +294,43 @@ export function storageWriteError(): string | undefined {
   return undefined;
 }
 
-/** Write every queued change now */
+/** Write every queued change to this browser now */
 export async function flushStorage(): Promise<void> {
   await Promise.all(writers().map((w) => w.flush()));
+}
+
+/** Write every queued change now, and send it to the server when there is one */
+async function flushToServer(): Promise<void> {
+  await flushStorage();
+  if (replica?.unsent()) await replica.sync();
+}
+
+/** The keys read before the app renders, by group */
+const STARTUP_READS: {
+  group: MapGroup;
+  keys: readonly string[];
+  large?: boolean;
+  merge?: PullKeys["merge"];
+}[] = [
+  { group: "settings", keys: STARTUP_KEYS.settings },
+  {
+    group: "history",
+    keys: [HISTORY_QUERIES_KEY],
+    // A search from a link is saved before the server has answered
+    merge: mergeHistory,
+  },
+  { group: "sync", keys: [SYNC_CONFIG_KEY], large: true },
+];
+
+/** Read the startup keys from the server into the copy */
+function pullStartupKeys(from: ReplicaKvBackend): Promise<void> {
+  return from.pullKeys(
+    STARTUP_READS.map(({ group, ...read }) => ({
+      ns: namespaceFor(group, overridesOf(active)),
+      ...read,
+    })),
+    flushStorage,
+  );
 }
 
 let initialized: Promise<void> | undefined;
@@ -246,12 +342,22 @@ let initialized: Promise<void> | undefined;
 export function initStorage(): Promise<void> {
   initialized ??= (async () => {
     setStatus({ state: "loading" });
-    await openBackend();
-    await Promise.all([
-      maps.settings.loadKeys(STARTUP_KEYS.settings),
-      maps.history.loadKeys(STARTUP_KEYS.history),
-      maps.sync.loadKeys([SYNC_CONFIG_KEY], true),
-    ]);
+    let refresh = false;
+    if (replica) {
+      const names = STARTUP_READS.map(({ group }) =>
+        namespaceFor(group, overridesOf(active)),
+      );
+      refresh = await replica.hasPulled(names, "startup");
+      if (!refresh) {
+        setStatus({ state: "connecting" });
+        await pullStartupKeys(replica);
+      }
+    }
+    await Promise.all(
+      STARTUP_READS.map(({ group, keys, large }) =>
+        maps[group].loadKeys(keys, large),
+      ),
+    );
     const storage = localStore();
     if (
       active.type === "local" &&
@@ -266,13 +372,26 @@ export function initStorage(): Promise<void> {
       }
     }
     if (typeof window !== "undefined") {
-      const flush = () => void flushStorage().catch(() => {});
+      const flush = () => void flushToServer().catch(() => {});
       window.addEventListener("pagehide", flush);
       document.addEventListener("visibilitychange", () => {
         if (document.visibilityState === "hidden") flush();
       });
     }
     setStatus({ state: "ready" });
+    if (replica) {
+      // Send what the last visit didn't, then see what other devices changed
+      if (refresh)
+        replica.refresh = async () => {
+          await pullStartupKeys(replica);
+          await Promise.all(
+            STARTUP_READS.map(({ group, keys, large }) =>
+              maps[group].refreshKeys(keys, large),
+            ),
+          );
+        };
+      void replica.sync().catch(() => {});
+    }
   })().catch((error) => {
     initialized = undefined;
     const message = error instanceof Error ? error.message : String(error);
@@ -369,7 +488,7 @@ export async function activateRemote(
 ): Promise<void> {
   const clean = cleanOverrides(namespaces);
   if (copy) {
-    await flushStorage();
+    await flushToServer();
     await copyStorage(
       { backend: new LocalKvBackend() },
       { backend: remote, namespaces: clean },
@@ -377,11 +496,16 @@ export async function activateRemote(
       onProgress,
     );
   }
+  // A copy left from using this server before is out of date
+  await deleteReplica(replicaDatabase(remote.session));
   saveBackendConfig({ type: "cvm", namespaces: clean, ...remote.session });
   await remote.close().catch(() => {});
   globalThis.sessionStorage?.removeItem(LOCAL_THIS_SESSION_KEY);
   location.reload();
 }
+
+/** How long leaving a server waits for the last changes to be sent */
+const LEAVE_TIMEOUT_MS = 10_000;
 
 /**
  * Stop using the remote, optionally copying its data into this browser first
@@ -395,13 +519,20 @@ export async function deactivateRemote(options: {
 }): Promise<void> {
   const config = remoteConfig();
   if (!config) return;
+  // Changes not sent yet go to the server first. Leaving without copying must
+  // work even when the server is gone for good.
+  if (replica && options.copy) await flushToServer();
+  else if (replica)
+    await Promise.race([
+      flushToServer().catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, LEAVE_TIMEOUT_MS)),
+    ]);
   if (options.copy || options.logout) {
     const remote =
       active.type === "cvm"
-        ? ((await openBackend()) as CvmKvBackend)
+        ? await openRemote()
         : await (await cvm()).CvmKvBackend.connect(config);
     if (options.copy) {
-      if (active.type === "cvm") await flushStorage();
       await copyStorage(
         { backend: remote, namespaces: config.namespaces },
         { backend: new LocalKvBackend() },
@@ -412,6 +543,8 @@ export async function deactivateRemote(options: {
     if (options.logout) await remote.logout().catch(() => {});
   }
   saveBackendConfig({ type: "local" });
+  await replica?.close();
+  await deleteReplica(replicaDatabase(config));
   globalThis.sessionStorage?.removeItem(LOCAL_THIS_SESSION_KEY);
   location.reload();
 }

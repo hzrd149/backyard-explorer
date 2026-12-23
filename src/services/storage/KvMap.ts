@@ -49,6 +49,7 @@ export class KvMap {
   /** Keys read before they were loaded, reported once */
   private warned = new Set<string>();
   private readonly writer: KvWriter;
+  private readonly refreshListeners = new Set<(keys: string[]) => void>();
 
   /** Changes not yet written to the backend */
   readonly pendingWrites: () => number;
@@ -124,6 +125,42 @@ export class KvMap {
       const partValues = await ns.getMany(parts);
       parts.forEach((key, i) => this.apply(key, partValues[i]));
     }
+  }
+
+  /**
+   * Read chosen keys again after the backend's copy of them changed, telling
+   * {@link onRefresh} listeners which values are now different
+   */
+  async refreshKeys(keys: readonly string[], large = false): Promise<void> {
+    const ns = await this.namespace();
+    const fresh = new KvMap(this.name, async () => ns);
+    await fresh.loadKeys(keys, large);
+    const changed: string[] = [];
+    for (const key of keys) {
+      // A change made here meanwhile is newer
+      if (this.writer.queued(key).queued || this.writer.isClearing()) continue;
+      const before = JSON.stringify(this.getLarge(key));
+      if (JSON.stringify(fresh.getLarge(key)) === before) continue;
+      const old = this.data.get(key);
+      if (large && isPartsMarker(old))
+        for (let i = 0; i < old.$parts; i++) this.data.delete(partKey(key, i));
+      this.data.delete(key);
+      for (const [k, value] of fresh.data)
+        if (k === key || (large && k.startsWith(`${key}#`)))
+          this.data.set(k, value);
+      changed.push(key);
+    }
+    if (changed.length)
+      for (const listener of this.refreshListeners) listener(changed);
+  }
+
+  /**
+   * Listen for keys whose value was changed by another device, as found by
+   * {@link refreshKeys}; returns the unsubscribe
+   */
+  onRefresh(listener: (keys: string[]) => void): () => void {
+    this.refreshListeners.add(listener);
+    return () => void this.refreshListeners.delete(listener);
   }
 
   /** Take a value read from the backend, unless a newer change is queued */

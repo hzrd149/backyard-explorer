@@ -89,6 +89,8 @@ export class KvLoader {
   /** When a read of a key last failed */
   private failedAt = new Map<string, number>();
   private running = 0;
+  /** Whether the backend keeps a local copy, once known */
+  private local: boolean | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
   /** Bumped by {@link clear}, so reads started before it are ignored */
   private generation = 0;
@@ -178,8 +180,36 @@ export class KvLoader {
     if (this.timer === undefined)
       this.timer = setTimeout(() => {
         this.timer = undefined;
-        this.pump();
+        void this.answerCached()
+          .catch(() => {})
+          .then(() => this.pump());
       }, this.batchDelayMs);
+  }
+
+  /**
+   * Answer queued keys from the backend's local copy, when it keeps one, so
+   * they don't wait behind (or fail with) reads that need the server
+   */
+  private async answerCached(): Promise<void> {
+    if (this.local === false) return;
+    const generation = this.generation;
+    const ns = await this.namespace();
+    this.local = !!ns.getCached;
+    const keys = [...this.queued.keys()];
+    if (!ns.getCached || !keys.length) return;
+    const cached = await ns.getCached(keys);
+    if (generation !== this.generation) return;
+    keys.forEach((key, i) => {
+      const waiters = this.queued.get(key);
+      if (!cached[i].known || !waiters) return;
+      this.queued.delete(key);
+      // A write made meanwhile is newer than the answer
+      if (!this.cache.has(key) && !this.writer.queued(key).queued)
+        this.store(key, cached[i].value ?? null, "read");
+      const known = this.peek(key);
+      for (const waiter of waiters)
+        waiter.resolve(known.state === "found" ? known.value : undefined);
+    });
   }
 
   /** Start reads for queued keys, up to the limit on reads at once */

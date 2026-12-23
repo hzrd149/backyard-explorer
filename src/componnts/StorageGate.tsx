@@ -3,11 +3,20 @@ import {
   activeBackendKind,
   remoteConfig,
   retryRemote,
+  storageStatus,
   useLocalThisSession,
 } from "../services/storage/StorageManager";
 
-/** Shown while a remote storage server is connecting */
+/** Shown while waiting for a server this browser has no copy of yet */
 export function StorageConnecting() {
+  return (
+    <Show when={storageStatus().state === "connecting"}>
+      <Connecting />
+    </Show>
+  );
+}
+
+function Connecting() {
   const config = remoteConfig();
   return (
     <main class="min-h-screen flex items-center justify-center p-6 bg-base-200">

@@ -34,6 +34,7 @@ import {
   type TimelineMapState,
 } from "../../services/TimelineMap";
 import { formatDateTime } from "./format";
+import { storageMap } from "../../services/storage/StorageManager";
 
 interface ResultsDisplayProps {
   /** The feed for one search, it loads more events as the results are scrolled */
@@ -96,6 +97,13 @@ export default function ResultsDisplay(props: ResultsDisplayProps) {
   // Client-side filters over the loaded results; they never change what is fetched
   const [settings, setSettings] = createSignal(loadFilterSettings());
   const [text, setText] = createSignal("");
+  // Changed on another device, found after the app started
+  onCleanup(
+    storageMap("settings").onRefresh(() => {
+      setMapOn(loadTimelineMapEnabled());
+      setSettings(loadFilterSettings());
+    }),
+  );
   const updateSettings = (next: ResultFilterSettings) => {
     setSettings(next);
     saveFilterSettings(next);

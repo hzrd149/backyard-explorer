@@ -1,7 +1,6 @@
 import { HISTORY_QUERIES_KEY } from "./storage/Keys";
+import { MAX_HISTORY_ENTRIES } from "./storage/MergeHistory";
 import { storageMap } from "./storage/StorageManager";
-
-const MAX_ENTRIES = 20;
 
 const stored = () => storageMap("history");
 
@@ -11,6 +10,11 @@ export function getHistory(): string[] {
   return Array.isArray(queries)
     ? queries.filter((q): q is string => typeof q === "string")
     : [];
+}
+
+/** Called when another device's searches arrive; returns the unsubscribe */
+export function onHistoryRefresh(listener: () => void): () => void {
+  return stored().onRefresh(listener);
 }
 
 function saveHistory(queries: string[]): string[] {
@@ -29,7 +33,7 @@ export function addToHistory(query: string): string[] {
   return saveHistory(
     [trimmed, ...getHistory().filter((q) => q !== trimmed)].slice(
       0,
-      MAX_ENTRIES,
+      MAX_HISTORY_ENTRIES,
     ),
   );
 }

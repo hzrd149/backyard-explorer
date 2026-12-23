@@ -34,6 +34,7 @@ import {
   loadSyncConfig,
   saveSyncConfig,
 } from "../../services/SyncConfig";
+import { storageMap } from "../../services/storage/StorageManager";
 
 interface Category {
   id: string;
@@ -152,6 +153,13 @@ export default function SettingsView(props: {
       ),
     );
   }
+
+  // Another device's changes arrive after the app started: show them, so the
+  // next edit here doesn't save the old values over them
+  const showRefreshed = () =>
+    setDraft(reconcile(draftFromConfig(getConfig(), loadSyncConfig())));
+  onCleanup(storageMap("settings").onRefresh(showRefreshed));
+  onCleanup(storageMap("sync").onRefresh(showRefreshed));
 
   const category = () => CATEGORIES.find((c) => c.id === props.section);
   /** The category shown: on wide screens one is always shown */

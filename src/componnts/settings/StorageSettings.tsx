@@ -44,6 +44,7 @@ import {
   pendingWrites,
   remoteConfig,
   retryRemote,
+  storageSyncError,
   storageWriteError,
   updateNamespaces,
   type CopyMode,
@@ -754,7 +755,7 @@ function RemoteStatus(props: {
     <>
       <SettingsGroup
         title="Remote storage"
-        description="Your settings, search history, sync sources, sync cursors and pinned media are on a CVM KV server. Local relays and proxies stay in this browser."
+        description="Your settings, search history, sync sources, sync cursors and pinned media are on a CVM KV server, with a copy in this browser. Local relays and proxies stay in this browser."
       >
         <Show when={skipped}>
           <div role="alert" class="alert alert-warning">
@@ -785,13 +786,21 @@ function RemoteStatus(props: {
             </span>
           </dd>
           <Show when={!skipped}>
-            <dt class="text-base-content/70">Unsaved changes</dt>
+            <dt class="text-base-content/70">Changes to send</dt>
             <dd>{pendingWrites() ? `${pendingWrites()} waiting` : "None"}</dd>
           </Show>
         </dl>
         <Show when={!skipped && storageWriteError()}>
           {(text) => (
             <ErrorText>Last write failed ({text()}); retrying.</ErrorText>
+          )}
+        </Show>
+        <Show when={!skipped && storageSyncError()}>
+          {(text) => (
+            <ErrorText>
+              Couldn't reach the server ({text()}); retrying. Changes are kept
+              in this browser until it answers.
+            </ErrorText>
           )}
         </Show>
       </SettingsGroup>

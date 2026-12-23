@@ -274,6 +274,11 @@ export function loadSyncConfig(): SyncAppConfig {
 const syncConfigSubject = new BehaviorSubject(loadSyncConfig());
 export const syncConfig$ = syncConfigSubject.asObservable();
 
+// Sources or options changed on another device, found after the app started
+storageMap("sync").onRefresh((keys) => {
+  if (keys.includes(SYNC_CONFIG_KEY)) syncConfigSubject.next(loadSyncConfig());
+});
+
 /** The relays synced events are copied to: the app's local relays, normalized */
 export function syncDestinations(localRelays: readonly string[]): string[] {
   const relays = localRelays.flatMap((relay, index) => {

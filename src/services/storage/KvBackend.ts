@@ -2,6 +2,14 @@ import type { JsonValue } from "@hzrd149/cvm-kv";
 
 export type { JsonValue };
 
+/** What a namespace's local copy knows about a key, without asking a server */
+export interface KvCached {
+  /** False when only the server can tell */
+  known: boolean;
+  /** Undefined when the key is absent, or not known */
+  value?: JsonValue;
+}
+
 /** One key-value namespace on a storage backend */
 export interface KvNamespace {
   /**
@@ -12,6 +20,8 @@ export interface KvNamespace {
   entries(): AsyncIterable<[string, JsonValue]>;
   /** The value of each key, undefined where the key is absent */
   getMany(keys: readonly string[]): Promise<(JsonValue | undefined)[]>;
+  /** Answer keys from a local copy, on a backend that keeps one */
+  getCached?(keys: readonly string[]): Promise<KvCached[]>;
   /** Whether the namespace holds anything, without reading it all */
   hasEntries(): Promise<boolean>;
   /** Write entries; the backend splits them into batches it accepts */
