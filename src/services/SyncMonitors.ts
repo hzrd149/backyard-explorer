@@ -15,7 +15,7 @@ import {
   tap,
   timeout,
 } from "rxjs";
-import { eventStore, pool } from "./Nostr";
+import { eventStore, pool, remoteLiveness$ } from "./Nostr";
 
 const monitorRelays = [
   "wss://relay.nostr.watch/",
@@ -46,7 +46,6 @@ export function discoverSyncMonitors() {
 }
 
 let selected: string[] = [];
-let health: RemoteMonitorRelayLiveness | undefined;
 
 export function configureSyncMonitors(pubkeys: string[]) {
   if (
@@ -54,20 +53,21 @@ export function configureSyncMonitors(pubkeys: string[]) {
     pubkeys.every((key, i) => key === selected[i])
   )
     return;
-  health?.destroy();
-  health = undefined;
+  remoteLiveness$.value?.destroy();
+  remoteLiveness$.next(undefined);
   selected = [...pubkeys];
   if (!selected.length) return;
-  health = new RemoteMonitorRelayLiveness(eventStore, {
+  const health = new RemoteMonitorRelayLiveness(eventStore, {
     monitors: selected.map((pubkey) => ({ pubkey, relays: monitorRelays })),
     // An expired report counts only if the same monitor still reports on other relays.
     staleAsOffline: true,
-    maxAge: 2 * 24 * 3600_000,
+    maxAge: 24 * 3600_000,
     limit: 5000,
   });
+  remoteLiveness$.next(health);
   health.connectToPool(pool);
 }
 
 export function isOfflineSyncRelay(url: string): boolean {
-  return health?.getState(url).state === "offline";
+  return pool.filterRelays([url]).length === 0;
 }

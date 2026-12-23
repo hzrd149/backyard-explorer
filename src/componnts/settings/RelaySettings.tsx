@@ -1,3 +1,6 @@
+import { createSignal, For, Show } from "solid-js";
+import UserName from "../UserName";
+import MonitorPickerDialog from "./MonitorPickerDialog";
 import type { SetStoreFunction } from "solid-js/store";
 import {
   DEFAULT_LOCAL_RELAYS,
@@ -11,6 +14,7 @@ export default function RelaySettings(props: {
   draft: SettingsDraft;
   setDraft: SetStoreFunction<SettingsDraft>;
 }) {
+  const [pickingMonitors, setPickingMonitors] = createSignal(false);
   return (
     <>
       <SettingsGroup
@@ -39,6 +43,40 @@ export default function RelaySettings(props: {
           placeholder="wss://purplepag.es"
           label="Add a lookup relay"
         />
+      </SettingsGroup>
+      <SettingsGroup
+        title="Trusted relay monitors"
+        description="Choose up to two NIP-66 monitors. Sync skips relays when all selected monitors have stale reports for them. Recent connection failures also pause retries, even without monitors."
+      >
+        <div class="flex flex-wrap items-center gap-2">
+          <For
+            each={props.draft.sync.monitorPubkeys}
+            fallback={
+              <span class="text-sm opacity-70">No monitors selected</span>
+            }
+          >
+            {(key) => (
+              <span class="badge badge-outline" title={key}>
+                <UserName pubkey={key} maxLength={24} clickable={false} />
+              </span>
+            )}
+          </For>
+          <button
+            type="button"
+            class="btn btn-sm"
+            aria-haspopup="dialog"
+            onClick={() => setPickingMonitors(true)}
+          >
+            Choose monitors
+          </button>
+        </div>
+        <Show when={pickingMonitors()}>
+          <MonitorPickerDialog
+            selected={props.draft.sync.monitorPubkeys}
+            apply={(keys) => props.setDraft("sync", "monitorPubkeys", keys)}
+            close={() => setPickingMonitors(false)}
+          />
+        </Show>
       </SettingsGroup>
     </>
   );

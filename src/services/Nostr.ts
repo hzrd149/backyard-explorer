@@ -11,8 +11,11 @@ import type {
   ProfilePointer,
 } from "applesauce-core/helpers/pointers";
 import { createEventLoaderForStore } from "applesauce-loaders/loaders";
-import { RelayPool } from "applesauce-relay";
+import type { RemoteMonitorRelayLiveness } from "applesauce-extra/remote-monitor-relay-liveness";
+import { RelayLiveness, RelayPool } from "applesauce-relay";
 import {
+  BehaviorSubject,
+  switchMap,
   filter,
   firstValueFrom,
   fromEvent,
@@ -38,8 +41,23 @@ import {
 export const eventStore = new EventStore();
 eventStore.verifyEvent = verifyEvent;
 
+export const localLiveness = new RelayLiveness();
+// Keep existing pool subscriptions reactive when the trusted keys change.
+export const remoteLiveness$ = new BehaviorSubject<
+  RemoteMonitorRelayLiveness | undefined
+>(undefined);
 /** The relay pool for everything that leaves the local relays */
-export const pool = new RelayPool();
+export const pool = new RelayPool({
+  liveness: [
+    localLiveness,
+    {
+      unhealthy$: remoteLiveness$.pipe(
+        switchMap((source) => source?.unhealthy$ ?? of([])),
+      ),
+      filter: (urls) => remoteLiveness$.value?.filter(urls) ?? urls,
+    },
+  ],
+});
 
 /** Reads from the local relays through window.nostrdb, once it has loaded */
 function localRequest(filters: Filter[]) {

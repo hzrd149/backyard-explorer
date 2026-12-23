@@ -22,7 +22,7 @@ import {
   takeUntil,
   toArray,
 } from "rxjs";
-import { pool } from "./Nostr";
+import { localLiveness, pool } from "./Nostr";
 import { isOfflineSyncRelay } from "./SyncMonitors";
 import { loadSyncOutboxes, relayAuthOptions } from "./SyncNostr";
 import { resolveTargets } from "./SyncSources";
@@ -310,7 +310,8 @@ async function loadInventory(
   const store = archiveStore();
   try {
     const { events, status } = await runLoader(
-      pool,
+      // Inventory must always query the configured destination, even during backoff.
+      { relay: (url) => pool.relay(url) },
       store,
       [relay],
       filter,
@@ -448,7 +449,11 @@ export async function syncAuthor(
     for (const event of inventory.all) media?.enqueue(event);
 
     phase("syncing", { existing: inventory.all.length, relays: relays.length });
-    const loader = createSyncLoader({ eventStore: store, pool });
+    const loader = createSyncLoader({
+      eventStore: store,
+      pool,
+      liveness: localLiveness,
+    });
     const { events$, status$ } = loader(loadRequest(config, relays, filter));
     let finalStatus: SyncLoaderStatus | undefined;
     const relayProgress$ = status$.pipe(

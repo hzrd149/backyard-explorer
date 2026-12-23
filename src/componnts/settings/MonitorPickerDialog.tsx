@@ -4,9 +4,15 @@ import {
   discoverSyncMonitors,
   syncMonitors$,
 } from "../../services/SyncMonitors";
-import { getUser } from "../../services/Nostr";
 import { use$ } from "../../services/Reactive";
 import UserName from "../UserName";
+
+// Applesauce's thread-loading example uses these two monitors on our directory relays.
+// Offer them even when discovery is unavailable, but leave trust to the user.
+const suggestedMonitors = [
+  "9bbbb845e5b6c831c29789900769843ab43bb5047abe697870cb50b6fc9bf923",
+  "45df0580711f37c547270480d7aed2c7fc03ba5a4f8fef5a8787db0b19343de0",
+];
 
 export default function MonitorPickerDialog(props: {
   selected: string[];
@@ -20,6 +26,7 @@ export default function MonitorPickerDialog(props: {
   const keys = createMemo(() => [
     ...new Set([
       ...props.selected,
+      ...suggestedMonitors,
       ...(monitors() ?? []).map((m) => m.event.pubkey),
     ]),
   ]);
@@ -52,8 +59,6 @@ export default function MonitorPickerDialog(props: {
           <For each={keys()}>
             {(key) => {
               const checked = () => props.selected.includes(key);
-              // The key only shows when no profile name stands in for it
-              const profile = use$(() => getUser(key).profile$);
               const frequency = () =>
                 monitors()?.find((m) => m.event.pubkey === key)?.frequency;
               return (
@@ -80,11 +85,10 @@ export default function MonitorPickerDialog(props: {
                         <span class="ml-2 text-xs">Every {seconds()}s</span>
                       )}
                     </Show>
-                    <Show when={!profile()?.displayName}>
-                      <code class="block break-all text-xs opacity-60">
-                        {key}
-                      </code>
-                    </Show>
+
+                    <code class="block break-all text-xs opacity-60">
+                      {key}
+                    </code>
                   </span>
                 </label>
               );
@@ -95,9 +99,7 @@ export default function MonitorPickerDialog(props: {
               ? "Looking for monitors…"
               : status() === "unavailable"
                 ? "Monitor directory unavailable."
-                : !keys().length
-                  ? "No monitors found."
-                  : ""}
+                : ""}
           </span>
         </div>
         <div class="flex justify-end gap-2">

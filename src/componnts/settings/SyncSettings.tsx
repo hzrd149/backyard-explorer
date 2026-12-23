@@ -1,6 +1,4 @@
 import { createSignal, For, Show } from "solid-js";
-import UserName from "../UserName";
-import MonitorPickerDialog from "./MonitorPickerDialog";
 import type { SetStoreFunction } from "solid-js/store";
 import type { SettingsDraft } from "./SettingsDraft";
 import { Field, SettingsGroup, ToggleField } from "./SettingsFields";
@@ -32,7 +30,6 @@ export default function SyncSettings(props: {
   setDraft: SetStoreFunction<SettingsDraft>;
 }) {
   const sync = () => props.draft.sync;
-  const [pickingMonitors, setPickingMonitors] = createSignal(false);
   const set = <K extends keyof SyncSettingsDraft>(
     key: K,
     value: SyncSettingsDraft[K],
@@ -100,41 +97,6 @@ export default function SyncSettings(props: {
           Answer NIP-42 AUTH challenges with your signer. When off, relays that
           require sign-in are skipped.
         </ToggleField>
-      </SettingsGroup>
-
-      <SettingsGroup
-        title="Trusted relay monitors"
-        description="Sync skips a source when all selected monitors report it offline. Unknown relays are still tried."
-      >
-        <div class="flex flex-wrap items-center gap-2">
-          <For
-            each={sync().monitorPubkeys}
-            fallback={
-              <span class="text-sm opacity-70">No monitors selected</span>
-            }
-          >
-            {(key) => (
-              <span class="badge badge-outline" title={key}>
-                <UserName pubkey={key} maxLength={24} clickable={false} />
-              </span>
-            )}
-          </For>
-          <button
-            type="button"
-            class="btn btn-sm"
-            aria-haspopup="dialog"
-            onClick={() => setPickingMonitors(true)}
-          >
-            Choose monitors
-          </button>
-        </div>
-        <Show when={pickingMonitors()}>
-          <MonitorPickerDialog
-            selected={sync().monitorPubkeys}
-            apply={(keys) => set("monitorPubkeys", keys)}
-            close={() => setPickingMonitors(false)}
-          />
-        </Show>
       </SettingsGroup>
 
       <SettingsGroup title="Event kinds">

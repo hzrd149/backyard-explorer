@@ -4,9 +4,9 @@ import {
   getPublicKey,
   unixNow,
 } from "applesauce-core/helpers";
-import { EMPTY, NEVER } from "rxjs";
+import { EMPTY, NEVER, throwError } from "rxjs";
 import { describe, expect, it, vi } from "vitest";
-import { eventStore, pool } from "../src/services/Nostr";
+import { eventStore, localLiveness, pool } from "../src/services/Nostr";
 import { defaultSyncConfig, parseSyncConfig } from "../src/services/SyncConfig";
 import { syncAuthor } from "../src/services/SyncEngine";
 import {
@@ -28,15 +28,65 @@ describe("sync monitor selection", () => {
     ).toThrow(/at most 2/);
   });
 
+  it("backs off a failed source across authors without requiring monitors", async () => {
+    const source = "wss://timeout.example/";
+    const destination = "wss://inventory.example/";
+    const config = {
+      ...defaultSyncConfig(),
+      destinations: [destination],
+      extraRelays: [source],
+    };
+    const authors = [generateSecretKey(), generateSecretKey()].map((key) => {
+      eventStore.add(
+        finalizeEvent(
+          {
+            kind: 10002,
+            created_at: unixNow(),
+            tags: [["r", source]],
+            content: "",
+          },
+          key,
+        ),
+      );
+      return { pubkey: getPublicKey(key) };
+    });
+    for (const url of [source, destination]) {
+      const relay = pool.relay(url);
+      vi.spyOn(relay, "getSupported").mockResolvedValue([]);
+      vi.spyOn(relay, "getLimitations").mockResolvedValue(null);
+      vi.spyOn(relay, "request").mockReturnValue(EMPTY);
+    }
+    const request = vi.mocked(pool.relay(source).request);
+    request.mockReturnValueOnce(throwError(() => new Error("timeout")));
+    try {
+      expect((await syncAuthor(config, authors[0], 42, 42)).status).toBe(
+        "failed",
+      );
+      expect((await syncAuthor(config, authors[1], 42, 42)).status).toBe(
+        "skipped",
+      );
+      expect(request).toHaveBeenCalledTimes(1);
+      localLiveness.recordSuccess(source);
+      expect((await syncAuthor(config, authors[1], 42, 42)).status).toBe(
+        "success",
+      );
+      expect(request).toHaveBeenCalledTimes(2);
+    } finally {
+      localLiveness.recordSuccess(source);
+      vi.restoreAllMocks();
+    }
+  });
+
   it("routes around offline sources before the cap and retries them after recovery", async () => {
     const monitor = generateSecretKey();
+    const second = generateSecretKey();
     const authorKey = generateSecretKey();
     const author = { pubkey: getPublicKey(authorKey) };
     const now = unixNow();
     const dead = "wss://dead.example.com/";
     const unknown = "wss://unknown.example.com/";
     const local = "wss://local.example/";
-    const report = (url: string, created_at: number) =>
+    const report = (url: string, created_at: number, signer = monitor) =>
       eventStore.add(
         finalizeEvent(
           {
@@ -48,7 +98,7 @@ describe("sync monitor selection", () => {
             ],
             content: "",
           },
-          monitor,
+          signer,
         ),
       );
     const config = {
@@ -68,10 +118,15 @@ describe("sync monitor selection", () => {
     const unknownRequests = recordRequests(unknown);
     const localRequests = recordRequests(local);
     try {
-      configureSyncMonitors([getPublicKey(monitor)]);
+      configureSyncMonitors([getPublicKey(monitor), getPublicKey(second)]);
       report(dead, now - 3 * 86400);
       report(local, now - 3 * 86400);
       report("wss://live.example/", now);
+      report("wss://live.example/", now, second);
+      report(local, now - 3 * 86400, second);
+      await vi.waitFor(() => expect(isOfflineSyncRelay(local)).toBe(true));
+      expect(isOfflineSyncRelay(dead)).toBe(false);
+      report(dead, now - 3 * 86400, second);
       await vi.waitFor(() => expect(isOfflineSyncRelay(dead)).toBe(true));
       const setOutboxes = (key: Uint8Array, urls: string[]) =>
         eventStore.add(
