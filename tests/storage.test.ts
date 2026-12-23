@@ -125,6 +125,49 @@ describe("KvMap", () => {
     expect(map.pendingWrites()).toBe(0);
   });
 
+  describe("debounced writes", () => {
+    beforeEach(() => {
+      map = new KvMap("test", async () => backend.namespace("test"), {
+        delayMs: 2_000,
+        maxDelayMs: 15_000,
+        retryMs: 5_000,
+      });
+    });
+
+    it("waits for changes to pause", async () => {
+      for (let i = 0; i < 5; i++) {
+        map.set("a", i);
+        await vi.advanceTimersByTimeAsync(1_500);
+      }
+      expect(backend.calls).toEqual([]);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(backend.calls).toEqual(["set test 1"]);
+      expect(backend.ns("test").get("a")).toBe(4);
+    });
+
+    it("writes a steady stream of changes once per maximum delay", async () => {
+      for (let i = 0; i < 30; i++) {
+        map.set(`k${i}`, i);
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+      expect(backend.calls).toEqual(["set test 15", "set test 15"]);
+    });
+
+    it("doesn't retry sooner when changes arrive after a failure", async () => {
+      backend.fail = true;
+      map.set("a", 1);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(backend.calls).toHaveLength(1);
+      backend.fail = false;
+      map.set("b", 2);
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(backend.calls).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(backend.calls).toEqual(["set test 1", "set test 2"]);
+      expect(map.pendingWrites()).toBe(0);
+    });
+  });
+
   it("keeps failed writes queued and retries them", async () => {
     backend.fail = true;
     map.set("a", 1);

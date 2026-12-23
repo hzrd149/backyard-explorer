@@ -4,19 +4,25 @@ import type { JsonValue, KvNamespace } from "./KvBackend";
 
 export interface KvWriterOptions {
   /**
-   * How long after the first queued change the batch is written. Changes made
-   * meanwhile join the same batch, so a burst of writes is one request and a
-   * steady stream of them is at most one request per interval.
+   * How long changes must pause before the batch is written. Each change
+   * restarts the wait, so a burst of writes is one batch.
    */
   delayMs?: number;
+  /**
+   * The longest a change waits while others keep arriving, so a steady stream
+   * of them is still written, at most one batch per interval
+   */
+  maxDelayMs?: number;
   /** Retry failed writes after this long */
   retryMs?: number;
 }
 
 /** Writes to IndexedDB can go out almost at once */
 export const LOCAL_WRITE_DELAY_MS = 300;
-/** Writes to a remote server are gathered for longer, to send fewer requests */
+export const LOCAL_WRITE_MAX_DELAY_MS = 2_000;
+/** Writes to a remote server are gathered for longer, to spare its relays */
 export const REMOTE_WRITE_DELAY_MS = 2_000;
+export const REMOTE_WRITE_MAX_DELAY_MS = 15_000;
 const RETRY_DELAY_MS = 5_000;
 
 /** A queued change to a key, or none */
@@ -33,8 +39,13 @@ export class KvWriter {
   /** The namespace is to be cleared before the pending writes */
   private clearing = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
+  /** When the oldest change since the last flush must be written */
+  private deadline: number | undefined;
+  /** The timer is a retry's, which new changes neither hasten nor put off */
+  private retrying = false;
   private queue: Promise<void> = Promise.resolve();
   private readonly delayMs: number;
+  private readonly maxDelayMs: number;
   private readonly retryMs: number;
 
   private readonly pendingSignal = createSignal(0);
@@ -55,6 +66,10 @@ export class KvWriter {
     this.namespace = namespace;
     this.name = name;
     this.delayMs = options.delayMs ?? LOCAL_WRITE_DELAY_MS;
+    this.maxDelayMs = Math.max(
+      this.delayMs,
+      options.maxDelayMs ?? LOCAL_WRITE_MAX_DELAY_MS,
+    );
     this.retryMs = options.retryMs ?? RETRY_DELAY_MS;
   }
 
@@ -102,23 +117,26 @@ export class KvWriter {
 
   private changed(): void {
     this.pendingSignal[1](this.pending.size + (this.clearing ? 1 : 0));
-    this.schedule(this.delayMs);
+    if (this.retrying) return;
+    const now = Date.now();
+    this.deadline ??= now + this.maxDelayMs;
+    this.schedule(Math.min(this.delayMs, Math.max(0, this.deadline - now)));
   }
 
+  /** Flush after a delay, replacing any flush already scheduled */
   private schedule(delay: number): void {
-    if (this.timer !== undefined) return;
+    clearTimeout(this.timer);
     this.timer = setTimeout(() => {
-      this.timer = undefined;
       this.flush().catch(() => {});
     }, delay);
   }
 
   /** Write queued changes now; rejects if the write fails (it stays queued) */
   flush(): Promise<void> {
-    if (this.timer !== undefined) {
-      clearTimeout(this.timer);
-      this.timer = undefined;
-    }
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.deadline = undefined;
+    this.retrying = false;
     const run = this.queue.catch(() => {}).then(() => this.writePending());
     this.queue = run;
     return run;
@@ -151,6 +169,7 @@ export class KvWriter {
       this.errorSignal[1](
         error instanceof Error ? error.message : String(error),
       );
+      this.retrying = true;
       this.schedule(this.retryMs);
       milestone(
         "kv",

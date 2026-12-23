@@ -3,7 +3,12 @@ import { registerStatus } from "../Diagnostics";
 import type { KvBackend } from "./KvBackend";
 import { KvMap } from "./KvMap";
 import { KvLoader } from "./KvLoader";
-import { LOCAL_WRITE_DELAY_MS, REMOTE_WRITE_DELAY_MS } from "./KvWriter";
+import {
+  LOCAL_WRITE_DELAY_MS,
+  LOCAL_WRITE_MAX_DELAY_MS,
+  REMOTE_WRITE_DELAY_MS,
+  REMOTE_WRITE_MAX_DELAY_MS,
+} from "./KvWriter";
 import { LocalKvBackend } from "./LocalKvBackend";
 import { STARTUP_KEYS, SYNC_CONFIG_KEY } from "./Keys";
 import type { CvmIdentity, CvmKvBackend, CvmSession } from "./CvmKvBackend";
@@ -29,7 +34,7 @@ import {
  * sync config are read by key, one batched read per group. The rest of the
  * sync data is read in full only once Sync is used ({@link loadStorageGroups}),
  * and pins, which grow with every media URL trusted, are read a key at a time
- * through a batching, caching {@link KvLoader}. Writes are gathered per group
+ * through a batching, caching {@link KvLoader}. Writes are debounced per group
  * and sent in batches.
  */
 
@@ -129,6 +134,7 @@ function openBackend(): Promise<KvBackend> {
 const isRemote = active.type === "cvm";
 const writeOptions = {
   delayMs: isRemote ? REMOTE_WRITE_DELAY_MS : LOCAL_WRITE_DELAY_MS,
+  maxDelayMs: isRemote ? REMOTE_WRITE_MAX_DELAY_MS : LOCAL_WRITE_MAX_DELAY_MS,
 };
 
 function namespaceOf(group: StorageGroup) {
