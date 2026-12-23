@@ -7,6 +7,7 @@ import {
   onCleanup,
   Show,
 } from "solid-js";
+import { hideSignerWidget } from "../../services/SignerWidget";
 import {
   runningJob,
   scheduleAutoSync,
@@ -85,6 +86,12 @@ export default function SyncDashboard(props: {
   const overflow = document.documentElement.style.overflow;
   document.documentElement.style.overflow = "hidden";
   onCleanup(() => (document.documentElement.style.overflow = overflow));
+
+  // The floating signer button would cover the last rows, but relays that ask
+  // to authenticate need it
+  createEffect(() => {
+    if (!syncStore.config.relayAuth) onCleanup(hideSignerWidget());
+  });
 
   let main: HTMLElement | undefined;
   createEffect(
@@ -187,6 +194,10 @@ export default function SyncDashboard(props: {
               )}
             </Show>
           </div>
+          {/* Room to scroll the last rows clear of the signer button */}
+          <Show when={syncStore.config.relayAuth}>
+            <div class="h-16" />
+          </Show>
         </main>
       </div>
     </div>

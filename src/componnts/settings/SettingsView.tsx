@@ -34,6 +34,7 @@ import {
   loadSyncConfig,
   saveSyncConfig,
 } from "../../services/SyncConfig";
+import { hideSignerWidget } from "../../services/SignerWidget";
 import { storageMap } from "../../services/storage/StorageManager";
 
 interface Category {
@@ -201,13 +202,9 @@ export default function SettingsView(props: {
   window.addEventListener("keydown", onKeyDown);
   onCleanup(() => window.removeEventListener("keydown", onKeyDown));
 
-  // window.nostr.js's floating connect button (a shadow root on <body>) would
-  // cover controls on phones, and isn't needed in settings
-  const widgets = [...document.body.children].filter(
-    (el): el is HTMLElement => el instanceof HTMLElement && !!el.shadowRoot,
-  );
-  widgets.forEach((el) => (el.style.visibility = "hidden"));
-  onCleanup(() => widgets.forEach((el) => (el.style.visibility = "")));
+  // The floating signer button would cover controls on phones, and isn't
+  // needed in settings
+  onCleanup(hideSignerWidget());
 
   // The page underneath keeps its place; stop it scrolling behind settings
   const overflow = document.documentElement.style.overflow;

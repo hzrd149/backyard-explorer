@@ -9,6 +9,7 @@ import {
 } from "solid-js";
 import { createStore, unwrap } from "solid-js/store";
 import { npubEncode, relaySet } from "applesauce-core/helpers";
+import { withSignerWidget } from "../../services/SignerWidget";
 import { parseCvmServer } from "../../services/CvmServer";
 import { Field, SettingsGroup, ToggleField } from "./SettingsFields";
 import { ServerListInput } from "./ServerInputs";
@@ -57,23 +58,6 @@ function errorText(error: unknown): string {
 
 function short(hex: string): string {
   return `${hex.slice(0, 8)}…${hex.slice(-8)}`;
-}
-
-/**
- * Settings hides window.nostr.js's floating widget; show it while signing in,
- * so a signer can be connected or asked to sign
- */
-async function withSignerWidget<T>(run: () => Promise<T>): Promise<T> {
-  const widgets = [...document.body.children].filter(
-    (el): el is HTMLElement => el instanceof HTMLElement && !!el.shadowRoot,
-  );
-  const previous = widgets.map((el) => el.style.visibility);
-  widgets.forEach((el) => (el.style.visibility = ""));
-  try {
-    return await run();
-  } finally {
-    widgets.forEach((el, i) => (el.style.visibility = previous[i]));
-  }
 }
 
 function progressText(progress: CopyProgress | undefined): string {
@@ -504,8 +488,21 @@ function RemoteSetup() {
 
       <SettingsGroup
         title="1. Choose a server"
-        description="The relays the server listens on, and its public key."
+        description="The server's public key, and the relays it listens on."
       >
+        <Field
+          label="Server"
+          hint="The server's hex pubkey, npub or nprofile. An nprofile also fills in the relays below."
+        >
+          <input
+            type="text"
+            class="input input-bordered w-full font-mono"
+            placeholder="npub1… or nprofile1…"
+            value={server()}
+            disabled={!!remote()}
+            onInput={(e) => enterServer(e.currentTarget.value)}
+          />
+        </Field>
         <div class="space-y-2">
           <div class="font-semibold">Relays</div>
           <p class="text-sm text-base-content/70">
@@ -521,19 +518,6 @@ function RemoteSetup() {
           placeholder="wss://relay.example.com"
           label="Add a server relay"
         />
-        <Field
-          label="Server"
-          hint="The server's hex pubkey, npub or nprofile. An nprofile's relays replace the list above."
-        >
-          <input
-            type="text"
-            class="input input-bordered w-full font-mono"
-            placeholder="npub1… or nprofile1…"
-            value={server()}
-            disabled={!!remote()}
-            onInput={(e) => enterServer(e.currentTarget.value)}
-          />
-        </Field>
         <Show when={!remote()}>
           <div class="flex flex-wrap gap-2">
             <button
